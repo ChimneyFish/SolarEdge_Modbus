@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SolarEdge Monitor</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="var(--solar)"/><g stroke="var(--solar)" stroke-width="2" stroke-linecap="round"><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></g></svg>
+    <div>
+      <div class="title">SolarEdge Monitor</div>
+      <div class="sub" id="devline">connecting…</div>
+    </div>
+  </div>
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="overview">Overview</button>
+    <button class="tab" data-tab="inverter">Inverter</button>
+    <button class="tab" data-tab="meter">Meter</button>
+    <button class="tab" data-tab="battery">Battery</button>
+    <button class="tab" data-tab="current">Current settings</button>
+    <button class="tab" data-tab="settings">Settings</button>
+    <button class="tab" data-tab="raw">Registers</button>
+  </nav>
+  <div class="conn">
+    <span class="pill" id="status-pill">—</span>
+    <span class="dot" id="conn-dot" title="connection"></span>
+    <span class="muted" id="updated">—</span>
+    <button class="icon-btn" id="theme-btn" title="Toggle light/dark">◐</button>
+  </div>
+</header>
+
+<div class="banner hidden" id="err-banner"></div>
+
+<main>
+<!-- ============================ OVERVIEW ============================ -->
+<section class="page active" id="page-overview">
+  <div class="grid-top">
+    <div class="card flow-card">
+      <h2>Live power flow</h2>
+      <svg id="flow" viewBox="0 0 420 380" role="img" aria-label="Power flow diagram">
+        <g id="flow-lines">
+          <path id="ln-pv" d="M210 88 L210 160"/>
+          <path id="ln-grid" d="M88 190 L178 190"/>
+          <path id="ln-load" d="M242 190 L332 190"/>
+          <path id="ln-batt" d="M210 220 L210 292"/>
+        </g>
+        <g id="flow-dots"></g>
+        <g class="node" transform="translate(210,52)"><circle r="36" class="n-pv"/><text class="n-ico" y="-4">☀</text><text class="n-lbl" y="14">Solar</text></g>
+        <g class="node" transform="translate(52,190)"><circle r="36" class="n-grid"/><text class="n-ico" y="-4">⚡</text><text class="n-lbl" y="14">Grid</text></g>
+        <g class="node" transform="translate(368,190)"><circle r="36" class="n-load"/><text class="n-ico" y="-4">⌂</text><text class="n-lbl" y="14">Home</text></g>
+        <g class="node" id="node-batt" transform="translate(210,328)"><circle r="36" class="n-batt"/><text class="n-ico" y="-4" id="batt-ico">▮</text><text class="n-lbl" y="14" id="batt-soc-lbl">Battery</text></g>
+        <g class="node" transform="translate(210,190)"><rect x="-30" y="-30" width="60" height="60" rx="10" class="n-inv"/><text class="n-lbl" y="4">Inverter</text></g>
+        <text class="fv" id="fv-pv" x="222" y="128"></text>
+        <text class="fv" id="fv-grid" x="133" y="178" text-anchor="middle"></text>
+        <text class="fv" id="fv-load" x="287" y="178" text-anchor="middle"></text>
+        <text class="fv" id="fv-batt" x="222" y="260"></text>
+      </svg>
+    </div>
+    <div class="kpis">
+      <div class="kpi"><div class="k-lbl"><i class="sw sw-pv"></i>Solar production</div><div class="k-val" id="k-pv">—</div><div class="k-sub" id="k-pv-sub"></div></div>
+      <div class="kpi"><div class="k-lbl"><i class="sw sw-load"></i>Home consumption</div><div class="k-val" id="k-load">—</div><div class="k-sub" id="k-load-sub"></div></div>
+      <div class="kpi"><div class="k-lbl"><i class="sw sw-grid"></i>Grid</div><div class="k-val" id="k-grid">—</div><div class="k-sub" id="k-grid-sub"></div></div>
+      <div class="kpi"><div class="k-lbl"><i class="sw sw-batt"></i>Battery</div><div class="k-val" id="k-batt">—</div>
+        <div class="socbar"><div id="k-soc-fill"></div></div><div class="k-sub" id="k-batt-sub"></div></div>
+      <div class="card today">
+        <h2>Today <span id="today-since" class="muted" style="font-weight:400;font-size:.8em"></span></h2>
+        <div class="today-grid" id="today"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="chart-head">
+      <h2>Power history <span class="muted small">W</span></h2>
+      <div class="seg" id="range">
+        <button data-min="15">15m</button><button data-min="60" class="on">1h</button>
+        <button data-min="360">6h</button><button data-min="1440">24h</button>
+        <button data-min="10080">7d</button><button data-min="43200">30d</button><button data-min="86400">60d</button>
+      </div>
+    </div>
+    <div class="legend" id="legend-power"></div>
+    <div class="chart" id="chart-power"></div>
+  </div>
+  <div class="card" id="soc-card">
+    <h2>Battery state of energy <span class="muted small">%</span></h2>
+    <div class="chart short" id="chart-soc"></div>
+  </div>
+  <div class="card" id="daily-card">
+    <div class="chart-head">
+      <h2>Daily energy <span class="muted small">kWh</span></h2>
+      <div class="daily-ctl">
+        <button class="btn-link" id="daily-table-btn">Show table</button>
+        <div class="seg" id="daily-range">
+          <button data-days="7">7d</button><button data-days="30" class="on">30d</button><button data-days="60">60d</button>
+        </div>
+      </div>
+    </div>
+    <div class="daily-sum" id="daily-sum"></div>
+    <div class="legend" id="legend-daily"></div>
+    <div class="chart" id="chart-daily"></div>
+    <div class="daily-tbl hidden" id="daily-tbl"></div>
+    <p class="muted small" id="daily-note"></p>
+  </div>
+</section>
+
+<!-- ============================ INVERTER ============================ -->
+<section class="page" id="page-inverter">
+  <div class="cols">
+    <div class="card"><h2>Identity</h2><dl class="kv" id="inv-id"></dl></div>
+    <div class="card"><h2>AC output</h2><dl class="kv" id="inv-ac"></dl></div>
+    <div class="card"><h2>DC input</h2><dl class="kv" id="inv-dc"></dl></div>
+  </div>
+  <div class="card"><h2>Per phase</h2><table class="tbl" id="inv-phase"></table></div>
+</section>
+
+<!-- ============================ METER ============================ -->
+<section class="page" id="page-meter"><div id="meters"></div></section>
+
+<!-- ============================ BATTERY ============================ -->
+<section class="page" id="page-battery"><div id="batteries"></div></section>
+
+<!-- ============================ CURRENT SETTINGS ============================ -->
+<section class="page" id="page-current">
+  <div class="cs-head">
+    <div>
+      <h2 class="sec-title">Current inverter settings</h2>
+      <div class="muted small" id="cs-meta">Not read yet.</div>
+    </div>
+    <div class="cs-tools">
+      <input type="search" id="cs-search" placeholder="Filter settings…" aria-label="Filter settings">
+      <label class="cs-toggle"><input type="checkbox" id="cs-showall"> Show everything</label>
+      <button class="btn ghost" id="cs-export" disabled>Export JSON</button>
+      <button class="btn" id="cs-refresh">Refresh from inverter</button>
+    </div>
+  </div>
+  <nav class="cs-nav" id="cs-nav"></nav>
+  <div id="cs-note"></div>
+  <div id="cs-body"></div>
+</section>
+
+<!-- ============================ SETTINGS ============================ -->
+<section class="page" id="page-settings">
+  <h2 class="sec-title">Dashboard setup</h2>
+  <div class="setup-grid">
+  <div class="card">
+    <h2>Connection</h2>
+    <form id="conn-form" class="conn-form" autocomplete="off">
+      <label>Inverter IP / hostname <input id="c-host" placeholder="192.168.1.50" required></label>
+      <label>Modbus TCP port <input id="c-port" type="number" min="1" max="65535" value="1502" required></label>
+      <label>Unit ID <input id="c-unit" type="number" min="1" max="247" value="1" required></label>
+      <div class="conn-btns">
+        <button type="button" class="btn ghost" id="c-test">Test</button>
+        <button type="submit" class="btn" id="c-save">Save &amp; connect</button>
+      </div>
+    </form>
+    <div class="conn-status" id="c-status"></div>
+    <div class="muted small" id="c-note"></div>
+  </div>
+  <div class="card">
+    <h2>Meters &amp; battery</h2>
+    <p class="muted small" style="margin-top:0">Roles are matched by serial number. “Detected as” is what the meter itself reports.</p>
+    <table class="tbl" id="meter-roles"></table>
+    <label class="check"><input type="checkbox" id="prod-separate">
+      <span>The production meter measures a <b>separate</b> solar system (not connected through this inverter) — add its output to solar &amp; home use</span></label>
+    <div id="batt-cap-row" class="hidden">
+      <label class="check"><span>Battery usable capacity
+        <input id="batt-cap" type="number" min="1" max="100" step="0.1" style="width:90px"> kWh</span></label>
+      <div class="muted small" id="batt-cap-note"></div>
+    </div>
+    <div class="row-end"><span class="muted small" id="mr-status"></span><button class="btn" id="mr-save">Save</button></div>
+  </div>
+  </div>
+  <div class="ctl-header">
+    <div>
+      <h2 class="sec-title">Inverter controls</h2>
+      <div class="muted small">Changes go straight to the inverter. Each one asks for confirmation first and is read back afterwards.
+        <span id="ctl-count"></span></div>
+      <div id="token-row" class="hidden token-row"><label>Write token <input type="password" id="token" autocomplete="off"></label></div>
+      <div id="ro-note" class="hidden ro-note">The dashboard is running with <code>--read-only</code>, so controls can be viewed but not changed.</div>
+    </div>
+    <div class="row-end">
+      <button class="btn ghost" id="rediscover" title="Look for meters, batteries and controls again">Re-scan devices</button>
+      <button class="btn ghost" id="ctl-reload">Reload values</button>
+    </div>
+  </div>
+  <div id="settings-groups" class="ctl-grid"></div>
+  <div class="muted small ctl-hidden" id="ctl-hidden"></div>
+</section>
+
+<!-- ============================ RAW ============================ -->
+<section class="page" id="page-raw">
+  <div class="card">
+    <h2>Read holding registers</h2>
+    <form id="raw-form" class="raw-form">
+      <label>Address <input id="raw-addr" value="40000" placeholder="40000 or 0xE000"></label>
+      <label>Count <input id="raw-count" type="number" min="1" max="125" value="70"></label>
+      <button class="btn">Read</button>
+      <span class="muted small">Quick picks:
+        <a href="#" data-a="40000" data-c="69">Common</a> ·
+        <a href="#" data-a="40069" data-c="52">Inverter</a> ·
+        <a href="#" data-a="40121" data-c="122">Meter 1</a> ·
+        <a href="#" data-a="0xE000" data-c="18">Controls</a> ·
+        <a href="#" data-a="0xE100" data-c="76">Battery 1</a></span>
+    </form>
+    <div id="raw-out"></div>
+  </div>
+</section>
+</main>
+
+<div class="modal hidden" id="modal">
+  <div class="modal-box" role="dialog" aria-modal="true">
+    <h3 id="modal-title">Confirm change</h3>
+    <p id="modal-body"></p>
+    <div class="row-end"><button class="btn ghost" id="modal-cancel">Cancel</button><button class="btn danger" id="modal-ok">Write to inverter</button></div>
+  </div>
+</div>
+<div class="toast hidden" id="toast"></div>
+<div class="tip hidden" id="tip"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

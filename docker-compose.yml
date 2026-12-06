@@ -1,0 +1,17 @@
+# Start:  docker compose up -d --build      Logs: docker compose logs -f      Stop: docker compose down
+# Only ONE copy of the dashboard may talk to the inverter: stop any `python3 app.py` first.
+services:
+  solaredge:
+    build: .
+    image: solaredge-dashboard
+    container_name: solaredge-dashboard
+    restart: unless-stopped
+    user: "1000:1000"            # matches the owner of ./docker-data
+    ports:
+      - "127.0.0.1:8050:8050"    # this computer only; use "8050:8050" for the whole LAN (then set SE_WRITE_TOKEN)
+    volumes:
+      - ./docker-data:/data      # config.json (connection, meter roles, battery capacity) + history CSVs
+    environment:
+      TZ: America/Los_Angeles
+      SE_RETENTION_DAYS: "90"    # history older than this is deleted (gzipped after 2 days)
+      # SE_WRITE_TOKEN: change-me  # require this token for every settings write
