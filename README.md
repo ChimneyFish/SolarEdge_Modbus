@@ -4,7 +4,7 @@ A self-hosted web dashboard for SolarEdge inverters. It reads live telemetry ove
 
 It runs on your own network and talks directly to the inverter, with no cloud account or monitoring portal involved.
 
-![Alt text](SolarEdgeDash.png)
+![Alt text](SolorEdgeDash.png)
 
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue) ![Flask](https://img.shields.io/badge/flask-3.1-lightgrey) ![pymodbus](https://img.shields.io/badge/pymodbus-3.15-green) ![Docker](https://img.shields.io/badge/docker-ready-2496ED)
 
