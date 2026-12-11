@@ -1,0 +1,399 @@
+"""Flask app: the dashboard page and its JSON API."""
+from __future__ import annotations
+
+import csv
+import datetime as dt
+import io
+import logging
+import re
+import time
+from pathlib import Path
+
+from flask import Flask, Response, abort, jsonify, request, send_from_directory
+
+from .analytics import Analytics, downsample
+from .config import Config
+from .energy import METER_ROLES
+from .modbus import ModbusError, SolarEdge
+from .poller import LIVE_FIELDS, NO_TARGET, Poller
+from .store import BUCKET, ENERGY_FIELDS
+from .tariff import Tariff
+
+log = logging.getLogger("se-gui")
+STATIC = Path(__file__).resolve().parent.parent / "static"
+HOST_RE = re.compile(r"^[A-Za-z0-9.\-:\[\]]{1,253}$")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _json_body():
+    return request.get_json(force=True, silent=True) or {}
+
+
+def _date_arg(name, default=None):
+    v = request.args.get(name, default)
+    if not v or not DATE_RE.match(v):
+        abort(400, f"{name} must be YYYY-MM-DD")
+    try:
+        dt.date.fromisoformat(v)
+    except ValueError:
+        abort(400, f"{name} is not a valid date")
+    return v
+
+
+def create_app(poller: Poller, analytics: Analytics, config: Config, read_only: bool, write_token: str | None):
+    app = Flask(__name__, static_folder=None)
+    store = analytics.store
+
+    def require_token():
+        if write_token and request.headers.get("X-Write-Token") != write_token:
+            abort(401, "bad or missing write token")
+
+    def current_se() -> SolarEdge:
+        se = poller.se
+        if se is None:
+            raise ModbusError(NO_TARGET)
+        return se
+
+    def write_error(msg, code=400):
+        return jsonify({"ok": False, "error": msg}), code
+
+    # ---- page
+    @app.get("/")
+    def index():
+        return send_from_directory(STATIC, "index.html")
+
+    @app.get("/static/<path:p>")
+    def static_files(p):
+        resp = send_from_directory(STATIC, p)
+        resp.headers["Cache-Control"] = "no-cache"  # ES modules: always revalidate after an update
+        return resp
+
+    # ---- live
+    @app.get("/api/data")
+    def data():
+        with poller.lock:
+            snap = dict(poller.snapshot)
+        try:
+            snap["today"] = analytics.today()
+        except Exception as e:  # the live view must never fail because of history
+            log.warning("today totals failed: %s", e)
+            snap["today"] = {}
+        snap["tariff"] = analytics.tariff.describe_now() if analytics.tariff.configured else None
+        snap["kwp"] = analytics.kwp
+        return jsonify(snap)
+
+    @app.get("/api/history")
+    def history():
+        """Live chart: the last ``minutes`` from memory (<= 24 h) or from the 5-minute rollups."""
+        minutes = max(1.0, float(request.args.get("minutes", 60)))
+        points = max(10, min(int(request.args.get("points", 600)), 5000))
+        cutoff = time.time() - minutes * 60
+        if minutes <= 1440:
+            with poller.lock:
+                rows = [r for r in poller.history if r["t"] >= cutoff]
+        else:
+            rows = [{k: r.get(k) for k in LIVE_FIELDS} for r in analytics.series(cutoff, time.time() + BUCKET, 100000)]
+        return jsonify(downsample(rows, points, cutoff))
+
+    # ---- history
+    @app.get("/api/energy")
+    def energy():
+        """Energy, cost and performance per day/month/year for start..end (inclusive local dates)."""
+        start, end = _date_arg("start"), _date_arg("end")
+        group = request.args.get("group", "day")
+        if group not in ("day", "month", "year"):
+            abort(400, "group must be day, month or year")
+        if start > end:
+            abort(400, "start is after end")
+        return jsonify(analytics.energy(start, end, group))
+
+    @app.get("/api/series")
+    def series():
+        """Time series from the 5-minute rollups: ?day=YYYY-MM-DD, or ?start=&end= (epoch seconds)."""
+        points = max(10, min(int(request.args.get("points", 600)), 5000))
+        if request.args.get("day"):
+            d = dt.date.fromisoformat(_date_arg("day"))
+            start = time.mktime(d.timetuple())
+            end = time.mktime((d + dt.timedelta(days=1)).timetuple())
+        else:
+            try:
+                start, end = float(request.args["start"]), float(request.args["end"])
+            except (KeyError, ValueError):
+                abort(400, "give day=YYYY-MM-DD or start/end epoch seconds")
+        if end - start > 400 * 86400:
+            abort(400, "range too long (max 400 days)")
+        return jsonify({"start": start, "end": end, "bucket": BUCKET,
+                        "rows": analytics.series(start, end, points)})
+
+    @app.get("/api/export.csv")
+    def export_csv():
+        start, end = _date_arg("start"), _date_arg("end")
+        res = request.args.get("res", "day")
+        cur = analytics.tariff.currency
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        kwh = lambda v: "" if v is None else round(v / 1000, 4)  # noqa: E731
+        money = lambda v: "" if v is None else round(v, 4)  # noqa: E731
+        num = lambda v, n=2: "" if v is None else round(v, n)  # noqa: E731
+        if res == "5m":
+            if (dt.date.fromisoformat(end) - dt.date.fromisoformat(start)).days > 400:
+                abort(400, "5-minute export is limited to 400 days")
+            t0 = time.mktime(dt.date.fromisoformat(start).timetuple())
+            t1 = time.mktime((dt.date.fromisoformat(end) + dt.timedelta(days=1)).timetuple())
+            vals = ["pv", "load", "grid", "battery", "soe", "ac_power", "ac_va", "ac_var", "ac_pf", "ac_freq",
+                    "ac_voltage", "dc_voltage", "temp", "grid_voltage", "grid_freq", "grid_pf"]
+            w.writerow(["time"] + [k.replace("_wh", "_kwh") for k in ENERGY_FIELDS]
+                       + [f"import_cost_{cur}", f"export_credit_{cur}"] + [f"avg_{k}" for k in vals]
+                       + ["pv_max_w", "load_max_w", "filled_secs"])
+            for r in store.rows(t0, t1):
+                irate, _, erate, _ = analytics.tariff.at(r["t"] + BUCKET / 2)
+                w.writerow([dt.datetime.fromtimestamp(r["t"]).isoformat(timespec="minutes")]
+                           + [kwh(r[k]) for k in ENERGY_FIELDS]
+                           + [money((r["import_wh"] or 0) / 1000 * irate), money((r["export_wh"] or 0) / 1000 * erate)]
+                           + [num(r[k]) for k in vals] + [num(r["pv_max"]), num(r["load_max"]), num(r["fill_secs"], 0)])
+        elif res in ("day", "month", "year"):
+            d = analytics.energy(start, end, res)
+            w.writerow([res] + [k.replace("_wh", "_kwh") for k in ENERGY_FIELDS]
+                       + [f"import_cost_{cur}", f"export_credit_{cur}", f"bill_{cur}", f"savings_{cur}",
+                          "self_sufficiency_pct", "self_consumption_pct", "specific_yield_kwh_per_kwp",
+                          "pv_peak_w", "coverage_pct", "filled_pct"])
+            for b in d["buckets"]:
+                w.writerow([b["key"]] + [kwh(b[k]) for k in ENERGY_FIELDS]
+                           + [money(b["import_cost"]), money(b["export_credit"] - b["surplus_adjustment"]),
+                              money(b["bill"]), money(b["savings"]), b["self_sufficiency_pct"],
+                              b["self_consumption_pct"], b["specific_yield"], num(b.get("pv_peak_w"), 0),
+                              b["coverage_pct"], b["filled_pct"]])
+        else:
+            abort(400, "res must be 5m, day, month or year")
+        name = f"solar-{res}-{start}_to_{end}.csv"
+        return Response(buf.getvalue(), mimetype="text/csv",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    @app.get("/api/daily")
+    def daily():
+        """Per-day totals for the last N days (kept for scripts; the History tab uses /api/energy)."""
+        days = max(1, min(int(request.args.get("days", 30)), 3660))
+        today = dt.date.today()
+        d = analytics.energy((today - dt.timedelta(days=days - 1)).isoformat(), today.isoformat(), "day")
+        keep = ENERGY_FIELDS + ["pv_peak_w", "import_cost", "export_credit", "savings", "bill", "partial"]
+        return jsonify({"first_day": d["first_day"],
+                        "days": [{"day": b["key"], **{k: b.get(k) for k in keep}} for b in d["buckets"]]})
+
+    @app.get("/api/storage")
+    def storage():
+        return jsonify(store.stats())
+
+    # ---- site: system size + tariff
+    @app.get("/api/site")
+    def site_get():
+        t = analytics.tariff
+        return jsonify({"system_kwp": analytics.kwp, "tariff": t.cfg, "configured": t.configured,
+                        "now": t.describe_now(), "token_required": bool(write_token)})
+
+    @app.post("/api/site")
+    def site_set():
+        require_token()
+        body = _json_body()
+        kwp = body.get("system_kwp")
+        if kwp in ("", None):
+            kwp = None
+        else:
+            try:
+                kwp = float(kwp)
+            except (TypeError, ValueError):
+                return write_error("system size must be a number (kWp)")
+            if not 0 < kwp <= 10000:
+                return write_error("system size must be between 0 and 10000 kWp")
+        try:
+            tariff = Tariff(body.get("tariff"))
+        except ValueError as e:
+            return write_error(str(e))
+        try:
+            config.update(system_kwp=kwp, tariff=tariff.cfg)
+        except OSError as e:
+            return write_error(f"could not write {config.path}: {e}", 500)
+        analytics.kwp, analytics.tariff = kwp, tariff
+        log.warning("SITE settings changed: %s kWp, tariff %s (from %s)", kwp, tariff.rev, request.remote_addr)
+        return jsonify({"ok": True, "now": tariff.describe_now(), "configured": tariff.configured})
+
+    # ---- inverter controls
+    @app.get("/api/settings")
+    def settings():
+        with poller.lock:
+            vals = dict(poller.settings)
+        all_defs = poller.se.setting_defs() if poller.se is not None else {}
+        defs = {k: dict(d) for k, d in all_defs.items() if k in vals}
+        return jsonify({"read_only": read_only, "token_required": bool(write_token),
+                        "definitions": defs, "values": vals})
+
+    @app.post("/api/settings/<key>")
+    def write_setting(key):
+        if read_only:
+            abort(403, "dashboard started with --read-only")
+        require_token()
+        body = _json_body()
+        if "value" not in body:
+            abort(400, "missing value")
+        try:
+            before = poller.settings.get(key)
+            after = current_se().write_setting(key, body["value"])
+        except (ValueError, ModbusError) as e:
+            return write_error(str(e))
+        log.warning("SETTING WRITE %s: %r -> requested %r, read back %r (from %s)",
+                    key, before, body["value"], after, request.remote_addr)
+        with poller.lock:
+            poller.settings[key] = after
+        poller._full_due = True
+        poller.wake.set()
+        return jsonify({"ok": True, "key": key, "before": before, "value": after})
+
+    @app.get("/api/raw")
+    def raw():
+        try:
+            addr = int(request.args["addr"], 0)
+            count = max(1, min(125, int(request.args.get("count", 10))))
+            regs = current_se().read(addr, count)
+        except (KeyError, ValueError):
+            return write_error("addr (dec or 0x hex) and count 1-125 required")
+        except ModbusError as e:
+            return write_error(str(e))
+        return jsonify({"ok": True, "addr": addr, "registers": regs})
+
+    # ---- connection
+    @app.get("/api/connection")
+    def connection_get():
+        se = poller.se
+        with poller.lock:
+            snap = poller.snapshot
+        return jsonify({"host": se.host if se else "", "port": se.port if se else 1502,
+                        "unit": se.unit if se else 1, "connected": bool(snap.get("connected")),
+                        "error": snap.get("error"), "config_file": str(config.path),
+                        "token_required": bool(write_token)})
+
+    @app.post("/api/connection")
+    def connection_set():
+        require_token()
+        body = _json_body()
+        host = str(body.get("host", "")).strip()
+        try:
+            port, unit = int(body.get("port", 1502)), int(body.get("unit", 1))
+        except (TypeError, ValueError):
+            return write_error("port and unit id must be whole numbers")
+        if not HOST_RE.match(host):
+            return write_error("enter a valid IP address or hostname")
+        if not 1 <= port <= 65535:
+            return write_error("port must be 1-65535")
+        if not 1 <= unit <= 247:
+            return write_error("unit id must be 1-247")
+        action = body.get("action", "test")
+
+        # SolarEdge accepts only one Modbus TCP client: release ours while testing the same box
+        cur = poller.se
+        same = cur is not None and cur.host == host and cur.port == port
+        candidate = SolarEdge(host, port, unit)
+        info, err = None, None
+        try:
+            if same:
+                with cur.lock:
+                    cur.close()
+                    info = candidate.read_inverter()
+            else:
+                info = candidate.read_inverter()
+        except Exception as e:
+            err = str(e)
+
+        if action == "test" or (err and not body.get("force")):
+            candidate.close()
+            if err:
+                return jsonify({"ok": False, "error": err, "can_force": action == "save"})
+            return jsonify({"ok": True, "saved": False, "model": info["model"], "serial": info["serial"],
+                            "version": info["version"]})
+        if action != "save":
+            candidate.close()
+            return write_error(f"unknown action {action!r}")
+        try:
+            config.update(host=host, port=port, unit=unit)
+        except OSError as e:
+            candidate.close()
+            return write_error(f"could not write {config.path}: {e}", 500)
+        poller.switch(candidate)
+        log.warning("CONNECTION changed to %s:%d unit %d (from %s)", host, port, unit, request.remote_addr)
+        return jsonify({"ok": True, "saved": True, "error": err,
+                        **({"model": info["model"], "serial": info["serial"], "version": info["version"]} if info else {})})
+
+    # ---- current settings
+    @app.get("/api/current-settings")
+    def current_settings():
+        with poller.lock:
+            full, snap = poller.full_settings, poller.snapshot
+        if full is None:
+            return jsonify({"sections": None, "connected": bool(snap.get("connected")), "error": snap.get("error")})
+        return jsonify(full)
+
+    @app.post("/api/current-settings/refresh")
+    def current_settings_refresh():
+        try:
+            return jsonify(poller.refresh_full(current_se()))
+        except ModbusError as e:
+            return jsonify({"sections": None, "error": str(e)}), 503
+
+    # ---- meter roles & battery
+    @app.get("/api/meter-config")
+    def meter_config_get():
+        with poller.lock:
+            meters = poller.snapshot.get("meters") or []
+        est = poller.estimator
+        return jsonify({"roles": METER_ROLES, "assigned": poller.flow.meter_roles,
+                        "production_separate": poller.flow.production_separate,
+                        "battery_capacity_wh": est.capacity_wh, "battery_capacity_learned": est.learned,
+                        "meters": [{k: m.get(k) for k in ("index", "serial", "model", "manufacturer", "option",
+                                                          "auto_role", "role", "power")} for m in meters]})
+
+    @app.post("/api/meter-config")
+    def meter_config_set():
+        require_token()
+        body = _json_body()
+        roles = body.get("assigned", {})
+        if not isinstance(roles, dict) or any(r not in METER_ROLES or not str(sn).strip() for sn, r in roles.items()):
+            return write_error(f"roles must map serial -> one of {list(METER_ROLES)}")
+        picked = [r for r in roles.values() if r != "ignore"]
+        dupes = {r for r in picked if picked.count(r) > 1}
+        if dupes:
+            return write_error("only one meter per role: " + ", ".join(METER_ROLES[d] for d in dupes))
+        values = {"meter_roles": {str(k).strip(): v for k, v in roles.items()},
+                  "production_separate": bool(body.get("production_separate", False))}
+        est = poller.estimator
+        cap = None
+        if body.get("battery_capacity_wh") not in (None, ""):
+            try:
+                cap = float(body["battery_capacity_wh"])
+            except (TypeError, ValueError):
+                return write_error("battery capacity must be a number (Wh)")
+            if not 1000 <= cap <= 100000:
+                return write_error("battery capacity must be 1–100 kWh")
+            if abs(cap - est.capacity_wh) > 1:  # user override: stop treating it as learned
+                values.update(battery_capacity_wh=cap, battery_capacity_learned=False)
+            else:
+                cap = None
+        try:
+            config.update(**values)
+        except OSError as e:
+            return write_error(f"could not write {config.path}: {e}", 500)
+        if cap is not None:
+            est.capacity_wh, est.learned = cap, False
+        poller.flow.meter_roles = values["meter_roles"]
+        poller.flow.production_separate = values["production_separate"]
+        poller._full_due = True
+        log.warning("METER ROLES set to %s, production_separate=%s", poller.flow.meter_roles,
+                    poller.flow.production_separate)
+        poller.wake.set()
+        return jsonify({"ok": True})
+
+    @app.post("/api/rediscover")
+    def rediscover():
+        if poller.se is not None:
+            poller.se.rediscover()
+        poller.request_refresh()
+        return jsonify({"ok": True})
+
+    return app

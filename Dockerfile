@@ -11,10 +11,11 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY app.py se_modbus.py sunspec_models.py ./
+COPY app.py ./
+COPY sedash/ sedash/
 COPY static/ static/
 
-# run unprivileged; /data holds config.json and the CSV history (mount a volume there)
+# run unprivileged; /data holds config.json and history/history.db (mount a volume there)
 RUN useradd --uid 1000 --create-home solar && mkdir /data && chown solar /data
 USER solar
 VOLUME /data
