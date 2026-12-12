@@ -7,6 +7,9 @@ Export compensation (``export.mode``):
   * ``net_metering`` - 1:1 retail credit: each exported kWh is worth the import rate in effect at
     that moment (TOU-aware). Optionally, export beyond what was imported over the netting period
     (``monthly`` or ``annual``) is paid at ``surplus_rate`` instead (a "true-up"/net surplus rate).
+    With ``tou_match`` set, netting is 1:1 in kWh *within each rate period*: a kWh exported during
+    Peak cancels only a kWh imported during Peak (likewise Off-peak, Base, ...). Export beyond the
+    same period's import cannot offset other periods; it earns ``surplus_rate``, or nothing.
   * ``net_billing``  - exports earn a separate export rate, flat or with its own TOU periods
     (avoided-cost / NEM 3.0 / feed-in tariff style).
   * ``none``         - exports earn nothing.
@@ -33,7 +36,7 @@ DEFAULT = {
     "fixed_daily": 0.0,
     "import": {"type": "flat", "rate": 0.0, "periods": []},
     "export": {"mode": "net_metering", "type": "flat", "rate": 0.0, "periods": [],
-               "surplus_rate": None, "netting": "monthly"},
+               "surplus_rate": None, "netting": "monthly", "tou_match": False},
 }
 
 
@@ -111,6 +114,7 @@ def normalize(raw: dict | None) -> dict:
     e["rate"] = _rate(exp.get("rate", 0) or 0, "export rate") if mode == "net_billing" else 0.0
     e["periods"] = _periods(exp.get("periods") or [], "export") if e["type"] == "tou" else []
     e["surplus_rate"] = _rate(exp.get("surplus_rate"), "net surplus rate", allow_none=True) if mode == "net_metering" else None
+    e["tou_match"] = mode == "net_metering" and exp.get("tou_match") in (True, 1, "true", "1", "on")
     e["netting"] = exp.get("netting", "monthly") if exp.get("netting", "monthly") in NETTING else "monthly"
     return t
 
@@ -179,11 +183,38 @@ class Tariff:
         return {"import_rate": irate, "import_period": iname, "export_rate": erate, "export_period": ename,
                 "tou": bool(self.cfg["import"]["periods"]), "currency": self.currency}
 
-    def surplus_adjustment(self, import_wh: float, export_wh: float, export_credit: float) -> float:
-        """Credit to take back for one netting period: export beyond import earns the surplus rate, not retail."""
-        e = self.cfg["export"]
-        if e["mode"] != "net_metering" or e["surplus_rate"] is None or export_wh <= import_wh or export_wh <= 0:
+    @staticmethod
+    def _excess(import_wh: float, export_wh: float, export_credit: float, surplus_rate: float) -> float:
+        """Credit to take back when export exceeds import: the excess is re-valued at surplus_rate."""
+        if export_wh <= import_wh or export_wh <= 0:
             return 0.0
         excess_kwh = (export_wh - import_wh) / 1000
         avg_credit = export_credit / (export_wh / 1000)
-        return max(0.0, excess_kwh * (avg_credit - e["surplus_rate"]))
+        return max(0.0, excess_kwh * (avg_credit - surplus_rate))
+
+    def surplus_adjustment(self, import_wh: float, export_wh: float, export_credit: float) -> float:
+        """Credit to take back for one netting period: export beyond import earns the surplus rate, not retail."""
+        e = self.cfg["export"]
+        if e["mode"] != "net_metering" or e["surplus_rate"] is None:
+            return 0.0
+        return self._excess(import_wh, export_wh, export_credit, e["surplus_rate"])
+
+    def true_up(self, agg: dict) -> tuple[float, dict]:
+        """Net-metering adjustment for one netting period, from its combined aggregate (with ``tou``).
+
+        Returns (total, {rate period name: adjustment}). Without ``tou_match`` it is the plain
+        surplus true-up over all energy. With it, each rate period is netted on its own, kWh for kWh:
+        export up to that period's import keeps its retail credit; the rest earns the surplus rate (or 0).
+        """
+        e = self.cfg["export"]
+        if e["mode"] != "net_metering":
+            return 0.0, {}
+        if not e["tou_match"]:
+            return self.surplus_adjustment(agg["import_wh"], agg["export_wh"], agg["export_credit"]), {}
+        surplus = e["surplus_rate"] or 0.0
+        per = {}
+        for name, p in (agg.get("tou") or {}).items():
+            a = self._excess(p.get("import_wh", 0.0), p.get("export_wh", 0.0), p.get("export_credit", 0.0), surplus)
+            if a:
+                per[name] = a
+        return sum(per.values()), per

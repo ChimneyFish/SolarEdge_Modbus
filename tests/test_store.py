@@ -145,6 +145,32 @@ def test_net_metering_surplus_true_up(tmp_path):
     st.close()
 
 
+def test_net_metering_tou_match(tmp_path):
+    st = Store(tmp_path / "h.db")
+    feed(st, DAY0 + 12 * 3600, DAY0 + 13 * 3600, w=2000)           # exports 1 kWh at noon (Base)
+    t = DAY0 + 18 * 3600
+    for i in range(1201):                                           # imports 1 kWh in the evening (Peak)
+        st.add_sample(sample(t + i * 3, load=1000, grid=-1000, pv=0, ac_power=0))
+    st.flush()
+    imp = {"type": "tou", "rate": 0.20, "periods": [
+        {"name": "Peak", "rate": 0.50, "days": "all", "start": "16:00", "end": "21:00"}]}
+    plain = Analytics(st, Tariff({"import": imp, "export": {"mode": "net_metering"}}))
+    assert plain.energy("2026-07-01", "2026-07-31", "month")["total"]["surplus_adjustment"] == 0
+    an = Analytics(st, Tariff({"import": imp, "export": {"mode": "net_metering", "tou_match": True}}))
+    m = an.energy("2026-07-01", "2026-07-31", "month")
+    tot = m["total"]
+    assert m["tou_match"] is True
+    # the Base export has no Base import to cancel, so it can't offset the Peak import: credit taken back
+    assert tot["surplus_adjustment"] == pytest.approx(0.20, abs=0.005)
+    assert tot["bill"] == pytest.approx(0.50, abs=0.01)
+    assert m["buckets"][0]["surplus_adjustment"] == pytest.approx(0.20, abs=0.005)
+    d = an.energy("2026-07-01", "2026-07-31", "day")
+    base = next(p for p in d["total"]["tou"] if p["name"] == "Base")
+    assert base["true_up"] == pytest.approx(0.20, abs=0.005)
+    assert "true_up" not in next(p for p in d["total"]["tou"] if p["name"] == "Peak")
+    st.close()
+
+
 def test_gap_without_counters_stays_a_gap(tmp_path):
     st = Store(tmp_path / "h.db")
     st.add_sample(sample(DAY0 + 3600, pv=1000))

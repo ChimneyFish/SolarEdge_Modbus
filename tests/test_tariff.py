@@ -55,6 +55,36 @@ def test_surplus_adjustment():
     assert Tariff({"import": {"rate": 0.3}}).surplus_adjustment(0, 100_000, 30.0) == 0.0  # no surplus rate set
 
 
+def _agg(tou):
+    return {"import_wh": sum(p.get("import_wh", 0) for p in tou.values()),
+            "export_wh": sum(p.get("export_wh", 0) for p in tou.values()),
+            "export_credit": sum(p.get("export_credit", 0) for p in tou.values()), "tou": tou}
+
+
+def test_tou_match_nets_each_rate_period_on_its_own():
+    raw = {"import": TOU["import"], "export": {"mode": "net_metering", "tou_match": True}}
+    t = Tariff(raw)
+    assert t.cfg["export"]["tou_match"] is True
+    tou = {  # Peak: export 10 kWh, import 4 -> 6 kWh unmatched; Base: export 2, import 5 -> fully matched
+        "Peak": {"import_wh": 4000, "export_wh": 10_000, "export_credit": 5.0},
+        "Base": {"import_wh": 5000, "export_wh": 2000, "export_credit": 0.4},
+        "Super off-peak": {"import_wh": 3000},
+    }
+    total, per = t.true_up(_agg(tou))
+    assert per == {"Peak": pytest.approx(6 * 0.50)}             # no surplus rate: unmatched kWh earn nothing
+    assert total == pytest.approx(3.0)
+    # the overall totals (12 kWh export vs 12 kWh import) would net to zero without per-period matching
+    assert Tariff({**raw, "export": {"mode": "net_metering"}}).true_up(_agg(tou)) == (0.0, {})
+    # with a surplus rate the unmatched Peak kWh earn it instead of nothing
+    total, _ = Tariff({**raw, "export": {"mode": "net_metering", "tou_match": True, "surplus_rate": 0.05}}).true_up(_agg(tou))
+    assert total == pytest.approx(6 * 0.45)
+
+
+def test_tou_match_only_applies_to_net_metering():
+    assert Tariff({"export": {"mode": "net_billing", "rate": 0.05, "tou_match": True}}).cfg["export"]["tou_match"] is False
+    assert Tariff({"export": {"mode": "net_metering"}}).cfg["export"]["tou_match"] is False
+
+
 @pytest.mark.parametrize("bad", [
     {"import": {"rate": -1}},
     {"import": {"rate": "abc"}},

@@ -257,6 +257,7 @@ How each total is calculated:
 - **What you pay:** a **flat rate**, or **time of use**: a base rate plus periods with a name, rate, days (every day / weekdays / weekends), start and end time (may cross midnight), and optionally the months they apply in (e.g. a summer peak). The first matching period wins.
 - **What you get for exports:**
   - **Net metering**: every exported kWh is credited at the import rate in effect at that moment (TOU-aware, 1:1 retail). Optionally set a **net surplus rate** and a **netting period** (monthly or annual true-up): export beyond what you imported in that period is re-valued at the surplus rate.
+    - **1:1 kWh netting per rate period** (checkbox): every kWh exported cancels one kWh imported *in the same TOU period only*. Peak export offsets Peak import, Off-peak offsets Off-peak, Base offsets Base, totalled over the netting period. Export beyond a period's own import can't offset any other period. It earns the net surplus rate, or nothing if none is set. With a flat rate this is plain kWh-for-kWh netting.
   - **Net billing**: exports earn a separate export rate, flat or with its own time-of-use periods (avoided-cost, NEM 3.0, feed-in tariffs).
   - **No credit**: exports earn nothing.
 

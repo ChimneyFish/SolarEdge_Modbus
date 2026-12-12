@@ -366,22 +366,25 @@ function renderCost(t, cur, tariff, main) {
       <button class="btn ghost" data-goto="tariff">Set up electricity rates</button>`;
     return;
   }
-  const mode = { net_metering: "Net metering (exports credited at retail)", net_billing: "Net billing (exports at the export rate)", none: "No credit for exports" }[main.export_mode];
+  const match = main.export_mode === "net_metering" && main.tou_match;
+  const mode = { net_metering: match ? "Net metering, 1:1 kWh per rate period (export only cancels import in the same period)" : "Net metering (exports credited at retail)", net_billing: "Net billing (exports at the export rate)", none: "No credit for exports" }[main.export_mode];
   const lines = [
     ["Without solar or battery", fmtMoney(t.baseline_cost, cur), "home use at your import rates"],
     ["Grid import", fmtMoney(t.import_cost, cur), fmtKWh(t.import_wh)],
     ["Export credit", fmtMoney(-t.export_credit, cur), fmtKWh(t.export_wh)],
   ];
-  if (t.surplus_adjustment) lines.push(["Net surplus true-up", fmtMoney(t.surplus_adjustment, cur), `excess export at the surplus rate (${main.netting})`]);
+  if (t.surplus_adjustment) lines.push(match
+    ? ["Unmatched export", fmtMoney(t.surplus_adjustment, cur), `export beyond the same period's import (${main.netting})`]
+    : ["Net surplus true-up", fmtMoney(t.surplus_adjustment, cur), `excess export at the surplus rate (${main.netting})`]);
   if (t.fixed_cost) lines.push(["Fixed charges", fmtMoney(t.fixed_cost, cur), `${t.days} day${t.days > 1 ? "s" : ""}`]);
   el.innerHTML = `<dl class="kv cost-kv">${lines.map(([k, v, n]) => `<dt>${k}<span>${esc(n)}</span></dt><dd>${v}</dd>`).join("")}
       <dt class="sum">Net bill</dt><dd class="sum">${fmtMoney(t.bill, cur)}</dd>
       <dt class="sum">Saved by solar${state.snap?.batteries?.length ? " + battery" : ""}</dt><dd class="sum">${fmtMoney(t.savings, cur)}</dd></dl>
-    ${t.tou && t.tou.length > 1 ? `<table class="tbl tou"><thead><tr><th>Rate period</th><th>Rate</th><th>Import</th><th>Cost</th><th>Export</th><th>Credit</th></tr></thead><tbody>${
+    ${t.tou && t.tou.length > 1 ? `<table class="tbl tou"><thead><tr><th>Rate period</th><th>Rate</th><th>Import</th><th>Cost</th><th>Export</th><th>Credit</th>${match ? "<th>Netted credit</th>" : ""}</tr></thead><tbody>${
       t.tou.map((p) => `<tr><td>${esc(p.name)}</td><td>${isNum(p.rate) ? fmtRate(p.rate, cur) : isNum(p.export_rate) ? fmtRate(p.export_rate, cur) : "—"}</td>
         <td>${fmtKWh(p.import_wh)}</td><td>${fmtMoney(p.import_cost, cur)}</td><td>${p.export_wh ? fmtKWh(p.export_wh) : "—"}</td>
-        <td>${p.export_credit ? fmtMoney(p.export_credit, cur) : "—"}</td></tr>`).join("")}</tbody></table>` : ""}
-    <p class="muted small">${esc(mode)}.${H.period === "day" || H.period === "week" ? " Net-surplus true-up is applied per billing period in the month and year views." : ""}
+        <td>${p.export_credit ? fmtMoney(p.export_credit, cur) : "—"}</td>${match ? `<td>${p.export_credit ? fmtMoney(p.export_credit - (p.true_up || 0), cur) : "—"}</td>` : ""}</tr>`).join("")}</tbody></table>` : ""}
+    <p class="muted small">${esc(mode)}.${H.period === "day" || H.period === "week" ? ` ${match ? "Per-period netting" : "Net-surplus true-up"} is applied per billing period in the month and year views.` : ""}
       Savings = cost without solar − (import − export credit); fixed charges are the same either way.</p>`;
 }
 function renderPerf(t, main) {

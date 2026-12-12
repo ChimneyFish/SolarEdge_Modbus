@@ -271,6 +271,10 @@
       <label>Net surplus rate (optional)<span class="num"><span class="pre s-cur">$</span><input id="s-surplus" type="number" step="0.001" min="0" placeholder="none"><span>/ kWh</span></span></label>
       <label>Netting period<select id="s-netting"><option value="monthly">Monthly billing</option><option value="annual">Annual true-up</option></select></label>
     </div>
+    <div id="s-nem-match" class="hidden">
+      <label class="check"><input type="checkbox" id="s-tou-match"> 1:1 kWh netting per rate period</label>
+      <p class="muted small" style="margin-top:4px">Each kWh exported cancels one kWh imported <b>in the same rate period only</b>: Peak export offsets Peak import, Off-peak offsets Off-peak, Base offsets Base. Export beyond that period's import over the netting period cannot offset other periods; it earns the net surplus rate above, or nothing if that is empty.</p>
+    </div>
     <div id="s-nb" class="hidden">
       <div class="seg" id="s-exp-type"><button data-v="flat">Flat export rate</button><button data-v="tou">Time of use</button></div>
       <div class="site-row">

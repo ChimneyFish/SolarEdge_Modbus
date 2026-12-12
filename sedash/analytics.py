@@ -174,11 +174,13 @@ class Analytics:
                 nets.setdefault(nkey(iso), []).append(a)
             d += dt.timedelta(days=1)
 
-        # net-metering true-up per netting period; booked on the bucket that contains the whole period
-        adj = {}
+        # net-metering true-up per netting period (overall, or per rate period with tou_match);
+        # booked on the bucket that contains the whole period
+        adj, adj_tou = {}, {}
         for k, aggs in nets.items():
-            c = combine(aggs)
-            adj[k] = self.tariff.surplus_adjustment(c["import_wh"], c["export_wh"], c["export_credit"])
+            adj[k], per = self.tariff.true_up(combine(aggs))
+            for name, v in per.items():
+                adj_tou[name] = adj_tou.get(name, 0.0) + v
         coarse = (group == "year") or (group == "month" and netting == "monthly")
 
         buckets = []
@@ -199,11 +201,15 @@ class Analytics:
                          sum(self._day_hours(day) for items in groups.values() for day, _ in items),
                          sum(adj.values())) if alldays else None
         if total:
+            for p in total.get("tou", []):
+                if p["name"] in adj_tou:
+                    p["true_up"] = round(adj_tou[p["name"]], 4)
             best = max(((day, a) for items in groups.values() for day, a in items), key=lambda x: x[1]["solar_wh"])
             total["best_day"] = {"day": best[0], "solar_wh": round(best[1]["solar_wh"], 1)}
         return {"start": d0.isoformat(), "end": _date(end).isoformat(), "group": group, "buckets": buckets,
                 "total": total, "currency": self.tariff.currency, "tariff_configured": self.tariff.configured,
-                "export_mode": self.tariff.export_mode, "netting": netting, "kwp": self.kwp,
+                "export_mode": self.tariff.export_mode, "netting": netting,
+                "tou_match": self.tariff.cfg["export"]["tou_match"], "kwp": self.kwp,
                 "first_day": self.store.first_day(), "today": dt.date.today().isoformat()}
 
     def series(self, start: float, end: float, points: int = 600) -> list[dict]:

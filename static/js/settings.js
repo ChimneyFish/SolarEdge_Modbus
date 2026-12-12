@@ -57,6 +57,8 @@ function renderSite() {
   $("#s-nb").classList.toggle("hidden", exp.mode !== "net_billing");
   $("#s-surplus").value = exp.surplus_rate ?? "";
   $("#s-netting").value = exp.netting;
+  $("#s-nem-match").classList.toggle("hidden", exp.mode !== "net_metering");
+  $("#s-tou-match").checked = !!exp.tou_match;
   $$("#s-exp-type button").forEach((b) => b.classList.toggle("on", b.dataset.v === exp.type));
   $("#s-exp-rate-lbl").textContent = exp.type === "tou" ? "Base export rate" : "Export rate";
   $("#s-exp-rate").value = exp.rate || "";
@@ -102,6 +104,7 @@ function wireSite() {
   $("#s-exp-rate").oninput = (e) => { site.t.export.rate = num(e.target.value) || 0; dirty(); };
   $("#s-surplus").oninput = (e) => { site.t.export.surplus_rate = num(e.target.value); dirty(); };
   $("#s-netting").onchange = (e) => { site.t.export.netting = e.target.value; dirty(); };
+  $("#s-tou-match").onchange = (e) => { site.t.export.tou_match = e.target.checked; dirty(); };
   $$("#s-imp-type button").forEach((b) => (b.onclick = () => { site.t.import.type = b.dataset.v; if (b.dataset.v === "tou" && !site.t.import.periods.length) addPeriod("import"); renderSite(); dirty(); }));
   $$("#s-exp-type button").forEach((b) => (b.onclick = () => { site.t.export.type = b.dataset.v; renderSite(); dirty(); }));
   $$("#s-exp-mode button").forEach((b) => (b.onclick = () => { site.t.export.mode = b.dataset.v; renderSite(); dirty(); }));
