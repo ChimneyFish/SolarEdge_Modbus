@@ -228,6 +228,7 @@ What each view shows:
 - **Tiles:** solar, home use, grid import (and export), self-sufficiency (and self-consumption), savings (and net bill).
 - **Day:** the power curve (5-minute averages) and the battery's state of energy with its min–max band.
 - **Week / Month:** one bar per day. **Year:** one bar per month, plus a calendar heatmap of daily solar production. **Lifetime:** monthly bars (yearly after three years). Switch the bars between **Energy**, **Savings**, **Net bill** and **Yield**. Click a bar or heatmap cell to open that day or month.
+- **Bill check:** pick the From/To dates on your utility bill and press Calculate. For each TOU period you get kWh imported, kWh exported, net kWh (import − export in that period only) and its cost. You also get the prorated service charge and the total cost, to compare with the bill. The range is treated as one bill, and kWh banked before it are used first. Taxes and fees are not included.
 - **Cost & savings:** what the house would have paid without solar, the import cost, the export credit, any net-surplus true-up, fixed charges, the net bill, and a per-rate-period breakdown for time-of-use plans.
 - **Performance:** specific yield (kWh per kWp), capacity factor, peak solar (also as % of kWp), peak import, inverter efficiency, best day, battery range, maximum inverter temperature, data coverage and how much came from meter counters.
 - **Electrical detail** (day, week, month): AC and grid voltage, frequency, power factor, reactive and apparent power, DC voltage, inverter temperature and efficiency, as averages with min–max bands.
@@ -258,12 +259,14 @@ How each total is calculated:
 - **What you get for exports:**
   - **Net metering**: every exported kWh is credited at the import rate in effect at that moment (TOU-aware, 1:1 retail). Optionally set a **net surplus rate** and a **netting period** (monthly or annual true-up): export beyond what you imported in that period is re-valued at the surplus rate.
     - **1:1 kWh netting per rate period** (checkbox): every kWh exported cancels one kWh imported *in the same TOU period only*. Peak export offsets Peak import, Off-peak offsets Off-peak, Base offsets Base, totalled over the netting period. Export beyond a period's own import can't offset any other period. It earns the net surplus rate, or nothing if none is set. With a flat rate this is plain kWh-for-kWh netting.
+    - **Monthly billing, bank excess kWh** (netting period): each calendar month is billed on its own, and export left over after that month's import goes into a kWh bank that offsets import in *later* months. With per-period netting there is one bank per TOU period (banked Peak kWh only pay for Peak). Banked kWh don't expire and earn nothing. The History cost card shows the bank balance.
   - **Net billing**: exports earn a separate export rate, flat or with its own time-of-use periods (avoided-cost, NEM 3.0, feed-in tariffs).
   - **No credit**: exports earn nothing.
 
 Costs are calculated from the stored energy, so changing the rates re-prices all history.
 
 - **Savings** = what your home use would have cost at your import rates − (import cost − export credit). It covers solar and battery together, including battery time-shifting on TOU plans.
+- **Utility presets**: pick one in *Settings → Site & electricity rates* and press *Fill in rates*, then Save. **LADWP R-1(B) Time of Use** fills in the 2026 High Peak / Low Peak / Base rates by season, the $12/month service charge, and per-period net metering with banked kWh. Rates change several times a year, so check them against your bill.
 - **Net bill** = import cost − export credit (+ surplus true-up) + fixed charges.
 
 Day and week views show values before the net-surplus true-up. Month and year views apply it per billing period.

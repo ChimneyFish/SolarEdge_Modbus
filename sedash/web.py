@@ -17,6 +17,7 @@ from .energy import METER_ROLES
 from .modbus import ModbusError, SolarEdge
 from .poller import LIVE_FIELDS, NO_TARGET, Poller
 from .store import BUCKET, ENERGY_FIELDS
+from .presets import PRESETS
 from .tariff import Tariff
 
 log = logging.getLogger("se-gui")
@@ -107,6 +108,16 @@ def create_app(poller: Poller, analytics: Analytics, config: Config, read_only: 
             abort(400, "start is after end")
         return jsonify(analytics.energy(start, end, group))
 
+    @app.get("/api/bill")
+    def bill():
+        """kWh and cost per TOU period for start..end as one bill, to check against the utility's."""
+        start, end = _date_arg("start"), _date_arg("end")
+        if start > end:
+            abort(400, "start is after end")
+        if (dt.date.fromisoformat(end) - dt.date.fromisoformat(start)).days > 400:
+            abort(400, "range too long (max 400 days)")
+        return jsonify(analytics.bill(start, end))
+
     @app.get("/api/series")
     def series():
         """Time series from the 5-minute rollups: ?day=YYYY-MM-DD, or ?start=&end= (epoch seconds)."""
@@ -188,7 +199,7 @@ def create_app(poller: Poller, analytics: Analytics, config: Config, read_only: 
     def site_get():
         t = analytics.tariff
         return jsonify({"system_kwp": analytics.kwp, "tariff": t.cfg, "configured": t.configured,
-                        "now": t.describe_now(), "token_required": bool(write_token)})
+                        "now": t.describe_now(), "token_required": bool(write_token), "presets": PRESETS})
 
     @app.post("/api/site")
     def site_set():

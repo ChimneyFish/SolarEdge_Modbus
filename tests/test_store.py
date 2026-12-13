@@ -178,3 +178,70 @@ def test_gap_without_counters_stays_a_gap(tmp_path):
     rows = st.day_rows("2026-07-01")
     assert sum(r["fill_secs"] for r in rows) == 0 and sum(r["solar_wh"] for r in rows) == 0
     st.close()
+
+
+def test_net_metering_bank_carries_peak_kwh_into_later_months(tmp_path):
+    st = Store(tmp_path / "h.db")
+    feed(st, DAY0 + 12 * 3600, DAY0 + 13 * 3600, w=2000)           # July 1: exports 1 kWh at noon (Peak)
+
+    def use(t0):                                                    # imports 1 kWh over the following hour
+        for i in range(1201):
+            st.add_sample(sample(t0 + i * 3, load=1000, grid=-1000, pv=0, ac_power=0))
+    use(DAY0 + 21 * 3600)                                           # July 1 21:00: 1 kWh Base
+    aug = time.mktime((2026, 8, 3, 0, 0, 0, 0, 0, -1))
+    use(aug + 18 * 3600)                                            # Aug 3 18:00: 1 kWh Peak
+    st.flush()
+    imp = {"type": "tou", "rate": 0.20, "periods": [
+        {"name": "Peak", "rate": 0.50, "days": "all", "start": "12:00", "end": "20:00"}]}
+    an = Analytics(st, Tariff({"import": imp, "export": {"mode": "net_metering", "tou_match": True, "netting": "bank"}}))
+    jul = an.energy("2026-07-01", "2026-07-31", "month")["total"]
+    # the Peak export can't pay for the Base import: its credit goes into the Peak bank
+    assert jul["surplus_adjustment"] == pytest.approx(0.50, abs=0.01)
+    assert jul["bill"] == pytest.approx(0.20, abs=0.01)
+    assert jul["bank_wh"]["Peak"] == pytest.approx(1000, abs=20)
+    # August alone still sees July's bank: the Peak import is paid from it
+    augm = an.energy("2026-08-01", "2026-08-31", "month")["total"]
+    assert augm["surplus_adjustment"] == pytest.approx(-0.50, abs=0.01)
+    assert augm["bill"] == pytest.approx(0.0, abs=0.01)
+    assert augm["bank_wh"] == {}
+    both = an.energy("2026-07-01", "2026-08-31", "month")
+    assert [b["surplus_adjustment"] for b in both["buckets"]] == [pytest.approx(0.5, abs=0.01), pytest.approx(-0.5, abs=0.01)]
+    assert both["total"]["bill"] == pytest.approx(0.20, abs=0.02)
+    st.close()
+
+
+def test_bill_check_nets_each_tou_period_over_the_range(tmp_path):
+    st = Store(tmp_path / "h.db")
+    feed(st, DAY0 + 12 * 3600, DAY0 + 13 * 3600, w=2000)           # July 1: exports 1 kWh in Peak
+
+    def use(t0):
+        for i in range(1201):
+            st.add_sample(sample(t0 + i * 3, load=1000, grid=-1000, pv=0, ac_power=0))
+    use(DAY0 + 21 * 3600)                                           # July 1: imports 1 kWh in Base
+    aug = time.mktime((2026, 8, 3, 0, 0, 0, 0, 0, -1))
+    use(aug + 18 * 3600)                                            # Aug 3: imports 1 kWh in Peak
+    st.flush()
+    imp = {"type": "tou", "rate": 0.20, "periods": [
+        {"name": "Peak", "rate": 0.50, "days": "all", "start": "12:00", "end": "20:00"}]}
+    an = Analytics(st, Tariff({"fixed_daily": 0.4, "import": imp,
+                               "export": {"mode": "net_metering", "tou_match": True, "netting": "bank"}}))
+    # one bill over both months: Peak export cancels Peak import, Base pays for itself
+    b = an.bill("2026-07-01", "2026-08-31")
+    rows = {r["name"]: r for r in b["rows"]}
+    assert [r["name"] for r in b["rows"]] == ["Peak", "Base"]
+    assert rows["Peak"]["import_kwh"] == pytest.approx(1, abs=0.02) and rows["Peak"]["export_kwh"] == pytest.approx(1, abs=0.02)
+    assert rows["Peak"]["cost"] == pytest.approx(0, abs=0.01)
+    assert rows["Base"]["net_kwh"] == pytest.approx(1, abs=0.02) and rows["Base"]["cost"] == pytest.approx(0.20, abs=0.01)
+    assert b["fixed_cost"] == pytest.approx(62 * 0.4) and b["total_cost"] == pytest.approx(0.20 + 62 * 0.4, abs=0.01)
+    # July alone: Peak export is banked, not used for Base
+    jul = an.bill("2026-07-01", "2026-07-31")
+    rows = {r["name"]: r for r in jul["rows"]}
+    assert rows["Peak"]["banked_kwh"] == pytest.approx(1, abs=0.02) and rows["Peak"]["cost"] == 0
+    assert jul["bank_out_kwh"]["Peak"] == pytest.approx(1, abs=0.02)
+    # August alone: the Peak import is paid from July's bank
+    b = an.bill("2026-08-01", "2026-08-31")
+    peak = b["rows"][0]
+    assert b["bank_in_kwh"]["Peak"] == pytest.approx(1, abs=0.02)
+    assert peak["bank_used_kwh"] == pytest.approx(1, abs=0.02) and peak["cost"] == pytest.approx(0, abs=0.01)
+    assert b["bank_out_kwh"] == {}
+    st.close()

@@ -161,7 +161,7 @@ class Analytics:
             raise ValueError("group must be day, month or year")
         gkey = {"day": lambda d: d, "month": lambda d: d[:7], "year": lambda d: d[:4]}[group]
         netting = self.tariff.cfg["export"]["netting"]
-        nkey = (lambda d: d[:7]) if netting == "monthly" else (lambda d: d[:4])
+        nkey = (lambda d: d[:7]) if netting in ("monthly", "bank") else (lambda d: d[:4])
 
         groups: dict = {}   # group key -> [(day, agg)]
         nets: dict = {}     # netting period -> [agg]
@@ -177,11 +177,15 @@ class Analytics:
         # net-metering true-up per netting period (overall, or per rate period with tou_match);
         # booked on the bucket that contains the whole period
         adj, adj_tou = {}, {}
+        bank_in, bank_out = self._bank_chain(d1) if netting == "bank" else ({}, None)
         for k, aggs in nets.items():
-            adj[k], per = self.tariff.true_up(combine(aggs))
+            if netting == "bank":
+                adj[k], per, _ = self.tariff.bank_step(combine(aggs), bank_in.get(k, {}))
+            else:
+                adj[k], per = self.tariff.true_up(combine(aggs))
             for name, v in per.items():
                 adj_tou[name] = adj_tou.get(name, 0.0) + v
-        coarse = (group == "year") or (group == "month" and netting == "monthly")
+        coarse = (group == "year") or (group == "month" and netting in ("monthly", "bank"))
 
         buckets = []
         for k, items in groups.items():
@@ -204,6 +208,10 @@ class Analytics:
             for p in total.get("tou", []):
                 if p["name"] in adj_tou:
                     p["true_up"] = round(adj_tou[p["name"]], 4)
+                if bank_out is not None:
+                    p["bank_wh"] = round(bank_out.get(p["name"], 0.0), 1)
+            if bank_out is not None:
+                total["bank_wh"] = {k: round(v, 1) for k, v in bank_out.items()}
             best = max(((day, a) for items in groups.values() for day, a in items), key=lambda x: x[1]["solar_wh"])
             total["best_day"] = {"day": best[0], "solar_wh": round(best[1]["solar_wh"], 1)}
         return {"start": d0.isoformat(), "end": _date(end).isoformat(), "group": group, "buckets": buckets,
@@ -211,6 +219,85 @@ class Analytics:
                 "export_mode": self.tariff.export_mode, "netting": netting,
                 "tou_match": self.tariff.cfg["export"]["tou_match"], "kwp": self.kwp,
                 "first_day": self.store.first_day(), "today": dt.date.today().isoformat()}
+
+    def bill(self, start: str, end: str) -> dict:
+        """One bill for local dates start..end (inclusive), to check against the utility's bill.
+
+        Per TOU period: kWh imported, exported, net (import - export) and its cost. The whole range is
+        one billing period. With per-period net metering each period nets on its own; with banking,
+        kWh banked before ``start`` (same period only) pay for what is still owed, and leftover export
+        is reported as banked. Otherwise a period's cost is its import cost minus its export credit.
+        """
+        d0, d1 = _date(start), _date(end)
+        last = min(d1, dt.date.today())
+        days, n_days, d = [], (d1 - d0).days + 1, d0
+        while d <= last:
+            a = self.day(d.isoformat())
+            if a is not None:
+                days.append(a)
+            d += dt.timedelta(days=1)
+        e = self.tariff.cfg["export"]
+        per_period = e["mode"] == "net_metering" and e["tou_match"]
+        bank_on = per_period and e["netting"] == "bank"
+        bank_in = self._bank_chain(d0 - dt.timedelta(days=1))[1] if bank_on else {}
+        agg = combine(days)
+        rows = []
+        for name, p in agg["tou"].items():
+            imp, exp = p.get("import_wh", 0.0), p.get("export_wh", 0.0)
+            rate = p["import_cost"] / imp * 1000 if imp > 0 else p.get("rate", p.get("export_rate", 0.0))
+            row = {"name": name, "import_kwh": imp / 1000, "export_kwh": exp / 1000, "net_kwh": (imp - exp) / 1000,
+                   "rate": rate}
+            if per_period:
+                owed = max(0.0, imp - exp)
+                used = min(owed, bank_in.get(name, 0.0)) if bank_on else 0.0
+                row["bank_used_kwh"] = used / 1000
+                row["banked_kwh"] = max(0.0, exp - imp) / 1000
+                row["billed_kwh"] = (owed - used) / 1000
+                row["cost"] = (owed - used) / 1000 * rate
+            else:
+                row["cost"] = p["import_cost"] - p.get("export_credit", 0.0)
+            rows.append({k: round(v, 5 if k == "rate" else 4) if isinstance(v, float) else v for k, v in row.items()})
+        rows.sort(key=lambda r: (-r["rate"], r["name"]))
+        energy_cost = sum(r["cost"] for r in rows)
+        fixed = self.tariff.cfg["fixed_daily"] * n_days
+        bank_out = {}
+        if bank_on:  # bank after this bill: what was carried in, minus what was used, plus what was banked
+            for name in set(bank_in) | {r["name"] for r in rows}:
+                r = next((x for x in rows if x["name"] == name), {})
+                v = bank_in.get(name, 0.0) / 1000 - r.get("bank_used_kwh", 0.0) + r.get("banked_kwh", 0.0)
+                if v > 0.00001:
+                    bank_out[name] = round(v, 3)
+        return {"start": d0.isoformat(), "end": d1.isoformat(), "days": n_days, "days_with_data": len(days),
+                "coverage_pct": round(100 * (agg["secs"] + agg["fill_secs"]) / (n_days * 86400), 1),
+                "currency": self.tariff.currency, "tariff_configured": self.tariff.configured,
+                "export_mode": e["mode"], "per_period": per_period, "bank": bank_on,
+                "bank_in_kwh": {k: round(v / 1000, 3) for k, v in bank_in.items()}, "bank_out_kwh": bank_out,
+                "rows": rows, "energy_cost": round(energy_cost, 2), "fixed_cost": round(fixed, 2),
+                "total_cost": round(energy_cost + fixed, 2)}
+
+    def _bank_chain(self, until: dt.date) -> tuple[dict, dict]:
+        """Run the kWh bank month by month from the first day of history through ``until``'s month.
+
+        Returns ({"YYYY-MM": bank carried into that month}, bank after the last month)."""
+        first = self.store.first_day()
+        bank, into = {}, {}
+        if not first:
+            return into, bank
+        d, month, days = _date(first), None, []
+        while d <= until:
+            iso = d.isoformat()
+            if iso[:7] != month:
+                if month and days:
+                    _, _, bank = self.tariff.bank_step(combine(days), bank)
+                month, days = iso[:7], []
+                into[month] = bank
+            a = self.day(iso)
+            if a is not None:
+                days.append(a)
+            d += dt.timedelta(days=1)
+        if days:
+            _, _, bank = self.tariff.bank_step(combine(days), bank)
+        return into, bank
 
     def series(self, start: float, end: float, points: int = 600) -> list[dict]:
         """Rollups between two epochs, averaged down to at most ``points`` time bins."""

@@ -15,7 +15,8 @@ async function loadSite() {
   let d;
   try { d = await getJSON("/api/site"); } catch (e) { return toast("Could not load rates: " + e.message, true); }
   if ($("#site-card").contains(document.activeElement)) return; // don't clobber an edit in progress
-  site = { kwp: d.system_kwp, t: structuredClone(d.tariff), now: d.now };
+  site = { kwp: d.system_kwp, t: structuredClone(d.tariff), now: d.now, presets: d.presets || [] };
+  renderPresets();
   renderSite();
   try {
     const s = await getJSON("/api/storage");
@@ -34,6 +35,22 @@ function periodRows(list, which) {
       <input data-f="end" type="time" value="${p.end === "24:00" ? "00:00" : p.end}" aria-label="To">
       <div class="months" role="group" aria-label="Months">${MONTHS.map((m, k) => `<button type="button" data-m="${k + 1}" class="${p.months.includes(k + 1) ? "on" : ""}" title="${MONTH_NAMES[k]}">${m}</button>`).join("")}</div>
       <button type="button" class="icon-btn p-del" title="Remove period" aria-label="Remove period">✕</button></div>`).join("");
+}
+
+function renderPresets() {
+  const sel = $("#s-preset"), keep = sel.value;
+  sel.innerHTML = `<option value="">Choose a preset…</option>` +
+    site.presets.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("");
+  sel.value = site.presets.some((p) => p.id === keep) ? keep : "";
+  showPreset();
+}
+
+function showPreset() {
+  const p = site.presets.find((x) => x.id === $("#s-preset").value);
+  $("#s-preset-apply").disabled = !p;
+  $("#s-preset-info").classList.toggle("hidden", !p);
+  if (p) $("#s-preset-info").innerHTML = `${esc(p.summary)} Rates as of ${esc(p.as_of)}: check them against your bill or the
+    <a href="${esc(p.source)}" target="_blank" rel="noopener">utility's rate page</a>. Fill in rates, then Save.`;
 }
 
 function renderSite() {
@@ -108,6 +125,14 @@ function wireSite() {
   $$("#s-imp-type button").forEach((b) => (b.onclick = () => { site.t.import.type = b.dataset.v; if (b.dataset.v === "tou" && !site.t.import.periods.length) addPeriod("import"); renderSite(); dirty(); }));
   $$("#s-exp-type button").forEach((b) => (b.onclick = () => { site.t.export.type = b.dataset.v; renderSite(); dirty(); }));
   $$("#s-exp-mode button").forEach((b) => (b.onclick = () => { site.t.export.mode = b.dataset.v; renderSite(); dirty(); }));
+  $("#s-preset").onchange = showPreset;
+  $("#s-preset-apply").onclick = () => {
+    const p = site.presets.find((x) => x.id === $("#s-preset").value);
+    if (!p) return;
+    site.t = structuredClone(p.tariff);
+    renderSite(); dirty();
+    toast(`${p.name} filled in: press Save to use it`);
+  };
   $("#s-imp-add").onclick = () => addPeriod("import");
   $("#s-exp-add").onclick = () => addPeriod("export");
   $("#s-save").onclick = async () => {

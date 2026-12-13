@@ -367,24 +367,32 @@ function renderCost(t, cur, tariff, main) {
     return;
   }
   const match = main.export_mode === "net_metering" && main.tou_match;
-  const mode = { net_metering: match ? "Net metering, 1:1 kWh per rate period (export only cancels import in the same period)" : "Net metering (exports credited at retail)", net_billing: "Net billing (exports at the export rate)", none: "No credit for exports" }[main.export_mode];
+  const mode = { net_metering: (match ? "Net metering, 1:1 kWh per rate period (export only cancels import in the same period)" : "Net metering (exports credited at retail)") + (main.netting === "bank" ? ", excess kWh banked for later months" : ""), net_billing: "Net billing (exports at the export rate)", none: "No credit for exports" }[main.export_mode];
   const lines = [
     ["Without solar or battery", fmtMoney(t.baseline_cost, cur), "home use at your import rates"],
     ["Grid import", fmtMoney(t.import_cost, cur), fmtKWh(t.import_wh)],
     ["Export credit", fmtMoney(-t.export_credit, cur), fmtKWh(t.export_wh)],
   ];
-  if (t.surplus_adjustment) lines.push(match
+  const bank = main.export_mode === "net_metering" && main.netting === "bank";
+  if (t.surplus_adjustment) lines.push(bank
+    ? ["Banked kWh", fmtMoney(t.surplus_adjustment, cur), `export credit moved to the bank${match ? " of its own rate period" : ""}, less banked kWh used`]
+    : match
     ? ["Unmatched export", fmtMoney(t.surplus_adjustment, cur), `export beyond the same period's import (${main.netting})`]
     : ["Net surplus true-up", fmtMoney(t.surplus_adjustment, cur), `excess export at the surplus rate (${main.netting})`]);
+  if (bank && t.bank_wh) {
+    const b = Object.entries(t.bank_wh);
+    lines.push(["kWh bank now", b.length ? fmtKWh(b.reduce((s, [, v]) => s + v, 0)) : "empty",
+      b.length && match ? b.map(([k, v]) => `${k} ${fmtKWh(v)}`).join(" · ") : "carried into the next billing month"]);
+  }
   if (t.fixed_cost) lines.push(["Fixed charges", fmtMoney(t.fixed_cost, cur), `${t.days} day${t.days > 1 ? "s" : ""}`]);
   el.innerHTML = `<dl class="kv cost-kv">${lines.map(([k, v, n]) => `<dt>${k}<span>${esc(n)}</span></dt><dd>${v}</dd>`).join("")}
       <dt class="sum">Net bill</dt><dd class="sum">${fmtMoney(t.bill, cur)}</dd>
       <dt class="sum">Saved by solar${state.snap?.batteries?.length ? " + battery" : ""}</dt><dd class="sum">${fmtMoney(t.savings, cur)}</dd></dl>
-    ${t.tou && t.tou.length > 1 ? `<table class="tbl tou"><thead><tr><th>Rate period</th><th>Rate</th><th>Import</th><th>Cost</th><th>Export</th><th>Credit</th>${match ? "<th>Netted credit</th>" : ""}</tr></thead><tbody>${
+    ${t.tou && t.tou.length > 1 ? `<table class="tbl tou"><thead><tr><th>Rate period</th><th>Rate</th><th>Import</th><th>Cost</th><th>Export</th><th>Credit</th>${match ? "<th>Netted credit</th>" : ""}${match && bank ? "<th>Bank</th>" : ""}</tr></thead><tbody>${
       t.tou.map((p) => `<tr><td>${esc(p.name)}</td><td>${isNum(p.rate) ? fmtRate(p.rate, cur) : isNum(p.export_rate) ? fmtRate(p.export_rate, cur) : "—"}</td>
         <td>${fmtKWh(p.import_wh)}</td><td>${fmtMoney(p.import_cost, cur)}</td><td>${p.export_wh ? fmtKWh(p.export_wh) : "—"}</td>
-        <td>${p.export_credit ? fmtMoney(p.export_credit, cur) : "—"}</td>${match ? `<td>${p.export_credit ? fmtMoney(p.export_credit - (p.true_up || 0), cur) : "—"}</td>` : ""}</tr>`).join("")}</tbody></table>` : ""}
-    <p class="muted small">${esc(mode)}.${H.period === "day" || H.period === "week" ? ` ${match ? "Per-period netting" : "Net-surplus true-up"} is applied per billing period in the month and year views.` : ""}
+        <td>${p.export_credit ? fmtMoney(p.export_credit, cur) : "—"}</td>${match ? `<td>${p.export_credit ? fmtMoney(p.export_credit - (p.true_up || 0), cur) : p.true_up ? fmtMoney(-p.true_up, cur) : "—"}</td>` : ""}${match && bank ? `<td>${p.bank_wh ? fmtKWh(p.bank_wh) : "—"}</td>` : ""}</tr>`).join("")}</tbody></table>` : ""}
+    <p class="muted small">${esc(mode)}.${H.period === "day" || H.period === "week" ? ` ${bank ? "Banking" : match ? "Per-period netting" : "Net-surplus true-up"} is applied per billing period in the month and year views.` : ""}
       Savings = cost without solar − (import − export credit); fixed charges are the same either way.</p>`;
 }
 function renderPerf(t, main) {
@@ -497,5 +505,45 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "ArrowLeft" && !$("#h-prev").disabled) $("#h-prev").click();
   if (e.key === "ArrowRight" && !$("#h-next").disabled) $("#h-next").click();
 });
+// ------------------------------------------------------------------ bill check
+const fmtK = (v) => `${(+v).toLocaleString([], { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kWh`;
+function initBill() {
+  const y = new Date(); y.setDate(y.getDate() - 1);
+  const m = new Date(y); m.setMonth(m.getMonth() - 1); m.setDate(m.getDate() + 1);
+  $("#h-bill-start").value = localStorage.getItem("hBillStart") || iso(m);
+  $("#h-bill-end").value = localStorage.getItem("hBillEnd") || iso(y);
+}
+async function loadBill() {
+  const start = $("#h-bill-start").value, end = $("#h-bill-end").value, el = $("#h-bill");
+  if (!start || !end) return;
+  if (start > end) { el.innerHTML = `<p class="bad">“From” is after “To”.</p>`; return; }
+  localStorage.setItem("hBillStart", start); localStorage.setItem("hBillEnd", end);
+  el.innerHTML = `<p class="muted">Calculating…</p>`;
+  let b;
+  try { b = await getJSON(`/api/bill?start=${start}&end=${end}`); } catch (e) { el.innerHTML = `<p class="bad">${esc(e.message)}</p>`; return; }
+  const cur = b.currency;
+  if (!b.tariff_configured) {
+    el.innerHTML = `<p class="muted">Set up your electricity rates first.</p><button class="btn ghost" data-goto="tariff">Set up electricity rates</button>`;
+    return;
+  }
+  if (!b.rows.length) { el.innerHTML = `<p class="muted">No data was logged between these dates.</p>`; return; }
+  const bankCol = b.bank && b.rows.some((r) => r.bank_used_kwh > 0);
+  const net = (r) => (r.net_kwh < 0 && b.per_period ? `${fmtK(r.net_kwh)} <span class="muted small">(${fmtK(r.banked_kwh)} ${b.bank ? "banked" : "unmatched"})</span>` : fmtK(r.net_kwh));
+  const cols = 5 + (bankCol ? 1 : 0);
+  el.innerHTML = `<table class="tbl bill"><thead><tr><th>TOU period</th><th>kWh imported</th><th>kWh exported</th><th>Net kWh</th>
+      ${bankCol ? "<th>From bank</th>" : ""}<th>Rate</th><th>Cost</th></tr></thead><tbody>
+    ${b.rows.map((r) => `<tr><td>${esc(r.name)}</td><td>${fmtK(r.import_kwh)}</td><td>${fmtK(r.export_kwh)}</td><td>${net(r)}</td>
+      ${bankCol ? `<td>${r.bank_used_kwh ? "−" + fmtK(r.bank_used_kwh) : "—"}</td>` : ""}<td>${cur}${(+r.rate).toFixed(5)}</td><td>${fmtMoney(r.cost, cur)}</td></tr>`).join("")}
+    ${b.fixed_cost ? `<tr class="fixed"><td colspan="${cols}">Service charge (${b.days} day${b.days > 1 ? "s" : ""})</td><td>${fmtMoney(b.fixed_cost, cur)}</td></tr>` : ""}
+    <tr class="sum"><td>Total</td><td colspan="${cols - 1}"></td><td>${fmtMoney(b.total_cost, cur)}</td></tr></tbody></table>
+    <p class="muted small">${b.days} day${b.days > 1 ? "s" : ""}, treated as one bill.
+      ${b.per_period ? "Net kWh = imported − exported in the same TOU period; only a positive net is charged." : "Cost = import cost − export credit for each period."}
+      ${b.bank ? `Bank after this bill: ${Object.keys(b.bank_out_kwh).length ? Object.entries(b.bank_out_kwh).map(([k, v]) => `${esc(k)} ${fmtK(v)}`).join(" · ") : "empty"}.` : ""}
+      Rate is the average over the dates when it changed mid-bill. Taxes and city fees are not included.
+      ${b.coverage_pct < 99 ? `<b class="bad">Only ${fmtPct(b.coverage_pct, 1)} of this time was logged (${b.days_with_data} of ${b.days} days have data), so these totals will be lower than your bill.</b>` : ""}</p>`;
+}
+initBill();
+$("#h-bill-form").onsubmit = (e) => { e.preventDefault(); loadBill(); };
+
 addEventListener("resize", () => { clearTimeout(window._rzh); window._rzh = setTimeout(renderHistory, 150); });
 export const redrawHistory = renderHistory;

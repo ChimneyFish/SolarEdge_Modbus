@@ -10,6 +10,11 @@ Export compensation (``export.mode``):
     With ``tou_match`` set, netting is 1:1 in kWh *within each rate period*: a kWh exported during
     Peak cancels only a kWh imported during Peak (likewise Off-peak, Base, ...). Export beyond the
     same period's import cannot offset other periods; it earns ``surplus_rate``, or nothing.
+    ``netting = "bank"`` bills monthly and carries excess export forward as banked kWh instead
+    (LADWP-style): a month's export first offsets that month's import, the rest goes into the bank
+    and offsets import in later months only. With ``tou_match`` there is one bank per rate period
+    (banked Peak kWh offset only Peak import); otherwise one bank for all. Banked kWh never expire
+    and earn nothing; ``surplus_rate`` is not used.
   * ``net_billing``  - exports earn a separate export rate, flat or with its own TOU periods
     (avoided-cost / NEM 3.0 / feed-in tariff style).
   * ``none``         - exports earn nothing.
@@ -26,7 +31,7 @@ import time
 
 DAY_SETS = {"all": set(range(7)), "weekdays": {0, 1, 2, 3, 4}, "weekends": {5, 6}}
 EXPORT_MODES = ("net_metering", "net_billing", "none")
-NETTING = ("monthly", "annual")
+NETTING = ("monthly", "annual", "bank")
 SLOT = 5  # minutes - rates are resolved per 5-minute slot, the resolution of the energy rollups
 TIME_RE = re.compile(r"^([01]?\d|2[0-4]):([0-5]\d)$")
 MAX_RATE = 100.0  # per kWh - generous ceiling that still catches "45" typed for "0.45" in cents-free currencies
@@ -218,3 +223,33 @@ class Tariff:
             if a:
                 per[name] = a
         return sum(per.values()), per
+
+    def bank_step(self, agg: dict, bank: dict) -> tuple[float, dict, dict]:
+        """One billing month with banked kWh (``netting = "bank"``).
+
+        ``bank`` maps pool -> banked Wh carried in (pool = rate period name with ``tou_match``, else
+        "All"). Returns (adjustment, {pool: adjustment}, new bank). The adjustment is added to the
+        month's import cost minus export credit: it takes back the credit of export that went into
+        the bank and gives credit, at the month's average import rate, for banked kWh used.
+        """
+        if self.cfg["export"]["mode"] != "net_metering":
+            return 0.0, {}, dict(bank)
+        if self.cfg["export"]["tou_match"]:
+            pools = agg.get("tou") or {}
+        else:
+            pools = {"All": {k: agg.get(k, 0.0) for k in ("import_wh", "import_cost", "export_wh", "export_credit")}}
+        new, per = dict(bank), {}
+        for name in set(pools) | set(bank):
+            p = pools.get(name, {})
+            imp, exp = p.get("import_wh", 0.0), p.get("export_wh", 0.0)
+            a = 0.0
+            if exp > imp:                                   # leftover export goes into the bank
+                a += (exp - imp) / exp * p.get("export_credit", 0.0)
+                new[name] = new.get(name, 0.0) + exp - imp
+            elif imp > exp and new.get(name, 0.0) > 0:      # import not covered this month: draw on the bank
+                used = min(imp - exp, new[name])
+                a -= used / imp * p.get("import_cost", 0.0)
+                new[name] -= used
+            if a:
+                per[name] = a
+        return sum(per.values()), per, {k: v for k, v in new.items() if v > 0.01}

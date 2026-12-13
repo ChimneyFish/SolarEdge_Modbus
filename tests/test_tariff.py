@@ -100,3 +100,49 @@ def test_validation(bad):
 
 def test_unconfigured_default():
     assert not Tariff().configured
+
+
+def test_bank_step_carries_each_rate_period_forward_on_its_own():
+    t = Tariff({"import": TOU["import"], "export": {"mode": "net_metering", "tou_match": True, "netting": "bank"}})
+    # month 1: Peak exports 10 kWh against 4 imported -> 6 kWh banked for Peak; Base imports 5, exports 2
+    m1 = {"Peak": {"import_wh": 4000, "import_cost": 2.0, "export_wh": 10_000, "export_credit": 5.0},
+          "Base": {"import_wh": 5000, "import_cost": 1.0, "export_wh": 2000, "export_credit": 0.4}}
+    total, per, bank = t.bank_step(_agg(m1), {})
+    assert per == {"Peak": pytest.approx(3.0)}          # 6 of the 10 exported kWh' credit goes to the bank
+    assert bank == {"Peak": pytest.approx(6000)}        # the Peak bank is not spent on Base import
+    # month 2: Peak imports 8 kWh, exports none -> 6 come from the bank; Base still pays for its own
+    m2 = {"Peak": {"import_wh": 8000, "import_cost": 4.0}, "Base": {"import_wh": 3000, "import_cost": 0.6}}
+    total, per, bank = t.bank_step(_agg(m2), bank)
+    assert per == {"Peak": pytest.approx(-6 * 0.50)} and total == pytest.approx(-3.0)
+    assert bank == {}
+
+
+def test_bank_step_single_pool_without_tou_match():
+    t = Tariff({"import": {"rate": 0.3}, "export": {"mode": "net_metering", "netting": "bank"}})
+    agg = {"import_wh": 1000, "import_cost": 0.3, "export_wh": 3000, "export_credit": 0.9}
+    total, _, bank = t.bank_step(agg, {})
+    assert total == pytest.approx(0.6) and bank == {"All": pytest.approx(2000)}
+    total, _, bank = t.bank_step({"import_wh": 5000, "import_cost": 1.5}, bank)
+    assert total == pytest.approx(-0.6) and bank == {}
+
+
+def test_ladwp_r1b_preset_hours_and_seasons():
+    from sedash.presets import PRESETS
+    p = next(x for x in PRESETS if x["id"] == "ladwp_r1b")
+    t = Tariff(p["tariff"])
+    e = t.cfg["export"]
+    assert (e["mode"], e["tou_match"], e["netting"]) == ("net_metering", True, "bank")
+    assert t.cfg["fixed_daily"] == pytest.approx(12 * 12 / 365, abs=1e-4)
+    wed_jul, sat_jul, wed_dec = (2026, 7, 15), (2026, 7, 18), (2026, 12, 16)
+    assert t.at(epoch(*wed_jul, 13))[:2] == (0.35124, "High Peak")
+    assert t.at(epoch(*wed_jul, 16, 55))[:2] == (0.35124, "High Peak")
+    assert t.at(epoch(*wed_jul, 17))[:2] == (0.29284, "Low Peak")
+    assert t.at(epoch(*wed_jul, 19, 55))[:2] == (0.29284, "Low Peak")
+    assert t.at(epoch(*wed_jul, 10))[:2] == (0.29284, "Low Peak")
+    assert t.at(epoch(*wed_jul, 9, 55))[:2] == (0.26540, "Base")
+    assert t.at(epoch(*wed_jul, 20))[:2] == (0.26540, "Base")
+    assert t.at(epoch(*sat_jul, 14))[:2] == (0.26540, "Base")       # weekends are Base all day
+    assert t.at(epoch(*wed_dec, 14))[:2] == (0.30168, "High Peak")
+    assert t.at(epoch(*wed_dec, 23))[:2] == (0.27814, "Base")
+    assert t.at(epoch(2026, 6, 17, 14))[:2] == (0.33078, "High Peak")
+    assert t.at(epoch(2026, 2, 18, 11))[:2] == (0.27647, "Low Peak")
