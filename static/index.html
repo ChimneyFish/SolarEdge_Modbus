@@ -4,7 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SolarEdge Monitor</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22%3E%3Ccircle cx=%2212%22 cy=%2212%22 r=%225%22 fill=%22%23e76624%22/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/style.css">
+<script>document.documentElement.dataset.theme = localStorage.getItem("theme") ||
+  (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");</script>
 </head>
 <body>
 <header class="topbar">
@@ -17,6 +20,7 @@
   </div>
   <nav class="tabs" role="tablist">
     <button class="tab active" data-tab="overview">Overview</button>
+    <button class="tab" data-tab="history">History</button>
     <button class="tab" data-tab="inverter">Inverter</button>
     <button class="tab" data-tab="meter">Meter</button>
     <button class="tab" data-tab="battery">Battery</button>
@@ -66,7 +70,8 @@
       <div class="kpi"><div class="k-lbl"><i class="sw sw-batt"></i>Battery</div><div class="k-val" id="k-batt">—</div>
         <div class="socbar"><div id="k-soc-fill"></div></div><div class="k-sub" id="k-batt-sub"></div></div>
       <div class="card today">
-        <h2>Today <span id="today-since" class="muted" style="font-weight:400;font-size:.8em"></span></h2>
+        <div class="chart-head"><h2>Today <span id="today-since" class="muted small"></span></h2>
+          <a href="#history" class="btn-link" data-goto-tab="history">History →</a></div>
         <div class="today-grid" id="today"></div>
       </div>
     </div>
@@ -78,7 +83,7 @@
       <div class="seg" id="range">
         <button data-min="15">15m</button><button data-min="60" class="on">1h</button>
         <button data-min="360">6h</button><button data-min="1440">24h</button>
-        <button data-min="10080">7d</button><button data-min="43200">30d</button><button data-min="86400">60d</button>
+        <button data-min="10080">7d</button><button data-min="43200">30d</button>
       </div>
     </div>
     <div class="legend" id="legend-power"></div>
@@ -88,21 +93,97 @@
     <h2>Battery state of energy <span class="muted small">%</span></h2>
     <div class="chart short" id="chart-soc"></div>
   </div>
-  <div class="card" id="daily-card">
-    <div class="chart-head">
-      <h2>Daily energy <span class="muted small">kWh</span></h2>
-      <div class="daily-ctl">
-        <button class="btn-link" id="daily-table-btn">Show table</button>
-        <div class="seg" id="daily-range">
-          <button data-days="7">7d</button><button data-days="30" class="on">30d</button><button data-days="60">60d</button>
+</section>
+
+<!-- ============================ HISTORY ============================ -->
+<section class="page" id="page-history">
+  <div class="h-bar">
+    <div class="seg" id="h-period" role="tablist" aria-label="Period">
+      <button data-p="day">Day</button><button data-p="week">Week</button><button data-p="month">Month</button>
+      <button data-p="year">Year</button><button data-p="lifetime">Lifetime</button>
+    </div>
+    <div class="h-nav">
+      <button class="icon-btn" id="h-prev" title="Previous (←)" aria-label="Previous period">‹</button>
+      <button class="h-label" id="h-label" title="Pick a date">—</button>
+      <input type="date" id="h-date" class="h-date" aria-label="Date" tabindex="-1">
+      <button class="icon-btn" id="h-next" title="Next (→)" aria-label="Next period">›</button>
+      <button class="btn ghost sm" id="h-today">Today</button>
+    </div>
+    <div class="h-tools">
+      <select id="h-compare" aria-label="Compare with">
+        <option value="">No comparison</option><option value="prev">vs previous period</option><option value="year">vs last year</option>
+      </select>
+      <select id="h-res" aria-label="Export resolution" title="CSV resolution">
+        <option value="5m">5-minute</option><option value="day">Daily</option><option value="month">Monthly</option><option value="year">Yearly</option>
+      </select>
+      <button class="btn ghost sm" id="h-export">Export CSV</button>
+      <button class="btn sm" id="h-bill-go" title="Totals per TOU period for your own billing dates">Bill check (custom dates)</button>
+    </div>
+  </div>
+
+  <div id="h-body">
+    <div class="kpis h-kpis" id="h-kpis"></div>
+    <div class="card muted hidden" id="h-empty"></div>
+
+    <div class="card h-needs-data">
+      <div class="chart-head">
+        <h2 id="h-main-title">—</h2>
+        <div class="seg hidden" id="h-metric">
+          <button data-m="energy">Energy</button><button data-m="savings">Savings</button>
+          <button data-m="bill">Net bill</button><button data-m="yield">Yield</button>
         </div>
       </div>
+      <div class="legend" id="h-legend"></div>
+      <div class="chart" id="h-chart"></div>
+      <div id="h-soc-wrap" class="hidden">
+        <h2 class="h-sub">Battery state of energy <span class="muted small">% · band = min–max</span></h2>
+        <div class="chart short" id="h-soc"></div>
+      </div>
     </div>
-    <div class="daily-sum" id="daily-sum"></div>
-    <div class="legend" id="legend-daily"></div>
-    <div class="chart" id="chart-daily"></div>
-    <div class="daily-tbl hidden" id="daily-tbl"></div>
-    <p class="muted small" id="daily-note"></p>
+
+    <div class="card hidden" id="h-cmp-card">
+      <div class="chart-head">
+        <h2 id="h-cmp-title">Comparison</h2>
+        <div class="seg" id="h-cum">
+          <button data-k="solar_wh">Solar</button><button data-k="home_wh">Home</button>
+          <button data-k="import_wh">Import</button><button data-k="export_wh">Export</button><button data-k="savings">Savings</button>
+        </div>
+      </div>
+      <div class="legend" id="h-cmp-legend"></div>
+      <div class="chart" id="h-cmp-chart"></div>
+    </div>
+
+    <div class="cols h-needs-data">
+      <div class="card"><h2>Cost &amp; savings</h2><div id="h-cost"></div></div>
+      <div class="card"><h2>Performance</h2><div id="h-perf"></div></div>
+    </div>
+
+    <div class="card hidden" id="h-heat-card">
+      <div class="chart-head"><h2>Daily solar production <span class="muted small">kWh</span></h2>
+        <div class="heat-scale" id="h-heat-scale" aria-label="Colour scale"></div></div>
+      <div class="heat" id="h-heat"></div>
+    </div>
+
+    <div class="card hidden" id="h-detail-card">
+      <div class="chart-head"><h2 id="h-detail-title">Electrical detail</h2>
+        <select id="h-detail-pick" aria-label="Measurement"></select></div>
+      <div class="chart" id="h-detail"></div>
+    </div>
+
+    <div class="card h-needs-data">
+      <div class="chart-head"><h2>Table</h2><button class="btn-link" id="h-table-btn">Show table</button></div>
+      <div class="daily-tbl hidden" id="h-table"></div>
+    </div>
+
+    <div class="card" id="h-bill-card">
+      <h2>Bill check <span class="muted small">kWh and cost per time-of-use period for your billing dates</span></h2>
+      <form class="site-row" id="h-bill-form">
+        <label>From<input type="date" id="h-bill-start" required></label>
+        <label>To (inclusive)<input type="date" id="h-bill-end" required></label>
+        <button class="btn" type="submit">Calculate</button>
+      </form>
+      <div id="h-bill"></div>
+    </div>
   </div>
 </section>
 
@@ -173,6 +254,69 @@
     <div class="row-end"><span class="muted small" id="mr-status"></span><button class="btn" id="mr-save">Save</button></div>
   </div>
   </div>
+  <div class="card site-card" id="site-card">
+    <span id="tariff" class="anchor"></span>
+    <h2>Site &amp; electricity rates</h2>
+    <p class="muted small" style="margin-top:0">Used for costs, savings and yield in the History tab. Changing rates recalculates all history.</p>
+    <div class="site-row">
+      <label>Utility preset<select id="s-preset"><option value="">Choose a preset…</option></select></label>
+      <button type="button" class="btn ghost sm" id="s-preset-apply" disabled>Fill in rates</button>
+    </div>
+    <p class="muted small hidden" id="s-preset-info"></p>
+    <div class="site-row">
+      <label>System size (DC)<span class="num"><input id="s-kwp" type="number" step="0.01" min="0" placeholder="e.g. 7.6"><span>kWp</span></span></label>
+      <label>Currency symbol<input id="s-cur" maxlength="4" class="short-in"></label>
+      <label>Fixed daily charge<span class="num"><span class="pre s-cur">$</span><input id="s-fixed" type="number" step="0.01" min="0" placeholder="0"><span>/ day</span></span></label>
+    </div>
+
+    <h3 class="site-h">What you pay for grid electricity</h3>
+    <div class="seg" id="s-imp-type"><button data-v="flat">Flat rate</button><button data-v="tou">Time of use</button></div>
+    <div class="site-row">
+      <label><span id="s-imp-rate-lbl">Rate</span><span class="num"><span class="pre s-cur">$</span><input id="s-imp-rate" type="number" step="0.001" min="0" placeholder="0.30"><span>/ kWh</span></span></label>
+    </div>
+    <div id="s-imp-tou" class="hidden">
+      <div class="periods" id="s-imp-periods"></div>
+      <button type="button" class="btn ghost sm" id="s-imp-add">+ Add rate period</button>
+      <p class="muted small">The first matching period wins. A period can run past midnight (e.g. 21:00 → 07:00); “To 00:00” means midnight.</p>
+    </div>
+
+    <h3 class="site-h">What you get for exported electricity</h3>
+    <div class="seg" id="s-exp-mode"><button data-v="net_metering">Net metering</button><button data-v="net_billing">Net billing</button><button data-v="none">No credit</button></div>
+    <p class="muted small" id="s-exp-help"></p>
+    <div id="s-nem" class="site-row hidden">
+      <label>Net surplus rate (optional)<span class="num"><span class="pre s-cur">$</span><input id="s-surplus" type="number" step="0.001" min="0" placeholder="none"><span>/ kWh</span></span></label>
+      <label>Netting period<select id="s-netting"><option value="monthly">Monthly billing</option><option value="annual">Annual true-up</option><option value="bank">Monthly billing, bank excess kWh</option></select></label>
+    </div>
+    <div id="s-nem-match" class="hidden">
+      <label class="check"><input type="checkbox" id="s-tou-match"> 1:1 kWh netting per rate period</label>
+      <p class="muted small" style="margin-top:4px">Each kWh exported cancels one kWh imported <b>in the same rate period only</b>: Peak export offsets Peak import, Off-peak offsets Off-peak, Base offsets Base. Export beyond that period's import over the netting period cannot offset other periods; it earns the net surplus rate above, or nothing if that is empty. With <b>bank excess kWh</b>, that leftover export is banked for the same rate period and offsets its import in later months instead (banked Peak kWh never pay for Base).</p>
+    </div>
+    <div id="s-nb" class="hidden">
+      <div class="seg" id="s-exp-type"><button data-v="flat">Flat export rate</button><button data-v="tou">Time of use</button></div>
+      <div class="site-row">
+        <label><span id="s-exp-rate-lbl">Export rate</span><span class="num"><span class="pre s-cur">$</span><input id="s-exp-rate" type="number" step="0.001" min="0" placeholder="0.05"><span>/ kWh</span></span></label>
+      </div>
+      <div id="s-exp-tou" class="hidden">
+        <div class="periods" id="s-exp-periods"></div>
+        <button type="button" class="btn ghost sm" id="s-exp-add">+ Add export period</button>
+      </div>
+    </div>
+    <div class="row-end site-foot"><span class="muted small" id="s-now"></span><span class="muted small" id="s-status"></span>
+      <button class="btn" id="s-save" disabled>Save</button></div>
+    <div class="muted small" id="s-storage"></div>
+
+    <h3 class="site-h">Import older history from SolarEdge monitoring</h3>
+    <p class="muted small">In the SolarEdge monitoring site open <b>Analysis</b>, select the grid meter, the production meter
+      (or inverter) and the battery, choose 5-minute, 15-minute or hourly resolution and export to CSV. You can upload
+      the devices in separate files or together. Days and times this dashboard logged itself are never overwritten.</p>
+    <div class="site-row">
+      <label>CSV export(s)<input type="file" id="imp-files" accept=".csv,text/csv" multiple></label>
+      <button type="button" class="btn ghost sm" id="imp-check" disabled>Check files</button>
+    </div>
+    <div id="imp-preview"></div>
+    <div class="muted small" id="imp-status"></div>
+  </div>
+
   <div class="ctl-header">
     <div>
       <h2 class="sec-title">Inverter controls</h2>
@@ -220,6 +364,6 @@
 <div class="toast hidden" id="toast"></div>
 <div class="tip hidden" id="tip"></div>
 
-<script src="/static/app.js"></script>
+<script type="module" src="/static/js/main.js"></script>
 </body>
 </html>

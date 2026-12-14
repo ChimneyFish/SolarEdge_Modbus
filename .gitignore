@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Local settings & history (inverter IP, meter serials, tariff, readings)
+config.json
+*.tmp
+data/
+docker-data/
+*.db
+*.db-wal
+*.db-shm

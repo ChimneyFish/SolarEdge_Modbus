@@ -17,7 +17,7 @@ import time
 from pymodbus.client import ModbusTcpClient
 from pymodbus.exceptions import ModbusException
 
-import sunspec_models as ss
+from . import sunspec_models as ss
 
 # --------------------------------------------------------------------------- maps
 INVERTER_STATUS = {

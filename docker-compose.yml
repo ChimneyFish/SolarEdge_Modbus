@@ -10,8 +10,8 @@ services:
     ports:
       - "127.0.0.1:8050:8050"    # this computer only; use "8050:8050" for the whole LAN (then set SE_WRITE_TOKEN)
     volumes:
-      - ./docker-data:/data      # config.json (connection, meter roles, battery capacity) + history CSVs
+      - ./docker-data:/data      # config.json (connection, meters, rates) + history/history.db
     environment:
       TZ: America/Los_Angeles
-      SE_RETENTION_DAYS: "90"    # history older than this is deleted (gzipped after 2 days)
+      SE_RAW_DAYS: "14"          # raw 3-second samples kept this long; 5-minute history + energy totals are kept forever
       # SE_WRITE_TOKEN: change-me  # require this token for every settings write
