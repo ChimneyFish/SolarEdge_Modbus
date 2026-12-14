@@ -544,6 +544,10 @@ async function loadBill() {
 }
 initBill();
 $("#h-bill-form").onsubmit = (e) => { e.preventDefault(); loadBill(); };
+$("#h-bill-go").onclick = () => {
+  $("#h-bill-card").scrollIntoView({ behavior: "smooth", block: "start" });
+  $("#h-bill-start").focus({ preventScroll: true });
+};
 
 addEventListener("resize", () => { clearTimeout(window._rzh); window._rzh = setTimeout(renderHistory, 150); });
 export const redrawHistory = renderHistory;
