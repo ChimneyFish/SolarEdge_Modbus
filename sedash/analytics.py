@@ -268,7 +268,7 @@ class Analytics:
                 if v > 0.00001:
                     bank_out[name] = round(v, 3)
         return {"start": d0.isoformat(), "end": d1.isoformat(), "days": n_days, "days_with_data": len(days),
-                "coverage_pct": round(100 * (agg["secs"] + agg["fill_secs"]) / (n_days * 86400), 1),
+                "coverage_pct": round(min(100.0, 100 * (agg["secs"] + agg["fill_secs"]) / (n_days * 86400)), 1),
                 "currency": self.tariff.currency, "tariff_configured": self.tariff.configured,
                 "export_mode": e["mode"], "per_period": per_period, "bank": bank_on,
                 "bank_in_kwh": {k: round(v / 1000, 3) for k, v in bank_in.items()}, "bank_out_kwh": bank_out,

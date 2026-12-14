@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import csv
 import gzip
+import json
 import logging
 import re
 import sqlite3
@@ -189,6 +190,37 @@ class Bucket:
         return b
 
 
+def _portal_bucket(t: int, roles: dict) -> Bucket | None:
+    """One rollup bucket from the portal data of each device role (see sedash.portal_import).
+
+    Same definitions as ``energy_step``: the production meter / inverter measures the inverter's AC
+    output, which with a DC-coupled battery includes what the battery gives back. So
+    home = output + import - export, and solar (from the panels) = output + charged - discharged.
+    """
+    g, b = roles.get("grid", {}), roles.get("battery", {})
+    out = roles.get("production") or roles.get("inverter") or {}
+    secs = max((r.get("secs", 0.0) for r in roles.values()), default=0.0)
+    if secs <= 0:
+        return None
+    bk = Bucket(t)
+    e = bk.e
+    prod = out.get("solar_wh", 0.0)
+    e["inverter_wh"] = prod
+    e["import_wh"], e["export_wh"] = g.get("import_wh", 0.0), g.get("export_wh", 0.0)
+    e["charge_wh"], e["discharge_wh"] = b.get("charge_wh", 0.0), b.get("discharge_wh", 0.0)
+    e["solar_wh"] = max(0.0, prod + e["charge_wh"] - e["discharge_wh"])
+    if g:  # house use needs the grid side; without it it stays unknown (0)
+        e["home_wh"] = max(0.0, prod + e["import_wh"] - e["export_wh"])
+    bk.n = 1
+    bk.secs = bk.metered_secs = min(float(BUCKET), secs)
+    w = 3600 / bk.secs  # Wh in this bucket -> average W
+    vals = {"pv": e["solar_wh"] * w if out else None, "ac_power": out.get("pv"), "grid": g.get("grid"),
+            "soe": b.get("soe"), "load": e["home_wh"] * w if g else None,
+            "battery": (e["charge_wh"] - e["discharge_wh"]) * w if b else None}  # + = charging
+    bk.add_values({k: v for k, v in vals.items() if v is not None})
+    return bk
+
+
 # --------------------------------------------------------------------------- the store
 class Store:
     COMMIT_EVERY = 30.0  # s - raw samples are written in batches (kind to SD cards)
@@ -221,6 +253,10 @@ class Store:
                 metered_secs REAL NOT NULL DEFAULT 0, {rcols})""")
             self.db.execute("CREATE INDEX IF NOT EXISTS rollup_day ON rollup_5m(day)")
             self.db.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
+            # history imported from the SolarEdge portal: per device role, and the rollups built from it
+            self.db.execute("""CREATE TABLE IF NOT EXISTS portal_5m (t INTEGER NOT NULL, role TEXT NOT NULL,
+                data TEXT NOT NULL, PRIMARY KEY (t, role)) WITHOUT ROWID""")
+            self.db.execute("CREATE TABLE IF NOT EXISTS portal_owned (t INTEGER PRIMARY KEY)")
             # columns added by later versions
             for table, cols, typ in (("samples", SAMPLE_FIELDS, None), ("rollup_5m", ROLLUP_COLS, "REAL")):
                 have = {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}
@@ -321,6 +357,51 @@ class Store:
         """Forget the previous sample (connection switched to another inverter: its counters are unrelated)."""
         with self.lock:
             self._prev = None
+
+    def import_portal(self, parts: dict) -> dict:
+        """Store portal history ``{(bucket t, role): {field: value, "secs": s}}`` and rebuild those rollups.
+
+        A 5-minute bucket the dashboard logged itself is never touched; buckets built from earlier
+        imports are rebuilt from every role imported so far (so grid, solar and battery can come
+        from separate uploads).
+        """
+        with self.lock:
+            now_bucket = int(time.time() // BUCKET) * BUCKET
+            if self._bucket is not None:
+                now_bucket = min(now_bucket, self._bucket.t)
+            parts = {k: v for k, v in parts.items() if k[0] < now_bucket}
+            ts = sorted({t for t, _ in parts})
+            if not ts:
+                return {"written": 0, "skipped": 0, "days": []}
+            owned = {r[0] for r in self.db.execute("SELECT t FROM portal_owned WHERE t BETWEEN ? AND ?", (ts[0], ts[-1]))}
+            logged = {r[0] for r in self.db.execute("SELECT t FROM rollup_5m WHERE t BETWEEN ? AND ?", (ts[0], ts[-1]))} - owned
+            self.db.executemany("INSERT OR REPLACE INTO portal_5m VALUES (?, ?, ?)",
+                                [(t, role, json.dumps(v)) for (t, role), v in parts.items()])
+            todo = [t for t in ts if t not in logged]
+            written, days = 0, set()
+            for t in todo:
+                roles = {r[0]: json.loads(r[1]) for r in self.db.execute("SELECT role, data FROM portal_5m WHERE t=?", (t,))}
+                b = _portal_bucket(t, roles)
+                if b is None:
+                    continue
+                r = b.row()
+                self.db.execute(f"INSERT OR REPLACE INTO rollup_5m ({','.join(ROLLUP_COLS)}) VALUES "
+                                f"({','.join('?' * len(ROLLUP_COLS))})", [r[c] for c in ROLLUP_COLS])
+                self.db.execute("INSERT OR IGNORE INTO portal_owned VALUES (?)", (t,))
+                self.rev[r["day"]] += 1
+                days.add(r["day"])
+                written += 1
+            self.db.commit()
+        log.warning("HISTORY imported from portal: %d 5-minute buckets on %d days (%d already logged, kept)",
+                    written, len(days), len(ts) - len(todo))
+        return {"written": written, "skipped": len(ts) - len(todo), "days": sorted(days)}
+
+    def portal_summary(self) -> dict:
+        with self.lock:
+            r = self.db.execute("SELECT COUNT(*), MIN(t), MAX(t) FROM portal_owned").fetchone()
+            roles = [x[0] for x in self.db.execute("SELECT DISTINCT role FROM portal_5m")]
+        return {"buckets": r[0], "first_day": day_of(r[1]) if r[1] else None,
+                "last_day": day_of(r[2]) if r[2] else None, "roles": sorted(roles)}
 
     def housekeep(self):
         cutoff = time.time() - self.raw_days * 86400

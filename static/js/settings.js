@@ -2,7 +2,7 @@
 import { $, $$, esc, fmtRate, fmtW, getJSON, isNum, postJSON, state, toast } from "./util.js";
 
 export function loadSettingsTab() {
-  loadSettings(); loadConnection(); loadMeterRoles(); loadSite();
+  loadSettings(); loadConnection(); loadMeterRoles(); loadSite(); loadImportSummary();
 }
 
 // ================================================================== site & electricity rates
@@ -147,6 +147,59 @@ function wireSite() {
   };
 }
 wireSite();
+
+// ================================================================== history import (SolarEdge portal CSV)
+let impFiles = null;
+async function loadImportSummary() {
+  try {
+    const s = await getJSON("/api/import/portal");
+    $("#imp-status").textContent = s.buckets
+      ? `Imported so far: ${s.first_day} to ${s.last_day} (${s.roles.join(", ")}).` : "";
+  } catch { /* optional */ }
+}
+$("#imp-files").onchange = (e) => {
+  impFiles = [...e.target.files];
+  $("#imp-check").disabled = !impFiles.length;
+  $("#imp-preview").innerHTML = "";
+};
+async function readFiles() {
+  return Promise.all(impFiles.map(async (f) => ({ name: f.name, text: await f.text() })));
+}
+$("#imp-check").onclick = async () => {
+  if (!impFiles?.length) return;
+  $("#imp-preview").innerHTML = `<p class="muted small">Reading ${impFiles.length} file(s)…</p>`;
+  const j = await postJSON("/api/import/portal", { files: await readFiles(), dry_run: true });
+  if (!j.ok) { $("#imp-preview").innerHTML = ""; return toast("Could not read: " + j.error, true); }
+  const opts = (sel) => Object.entries(j.roles).map(([v, l]) => `<option value="${v}" ${v === sel ? "selected" : ""}>${esc(l)}</option>`).join("");
+  const step = (s) => (s >= 3600 ? `${s / 3600} h` : `${Math.round(s / 60)} min`);
+  $("#imp-preview").innerHTML = `<table class="tbl"><thead><tr><th>Device</th><th>Readings</th><th>From</th><th>To</th><th>Import as</th></tr></thead><tbody>
+    ${j.devices.map((d) => `<tr><td class="mono">${esc(d.device)}</td><td>${d.rows} × ${step(d.step_s)}${d.too_coarse ? ' <span class="bad">too coarse for TOU</span>' : ""}</td>
+      <td>${esc(d.start.replace("T", " "))}</td><td>${esc(d.end.replace("T", " "))}</td>
+      <td><select data-dev="${esc(d.device)}" ${d.too_coarse ? "disabled" : ""}>${opts(d.role)}</select></td></tr>`).join("")}</tbody></table>
+    <p class="muted small" id="imp-warn"></p>
+    <button type="button" class="btn sm" id="imp-go">Import</button>`;
+  const sels = () => [...document.querySelectorAll("#imp-preview select")];
+  const warn = () => {
+    const roles = sels().map((s) => s.value);
+    const msgs = [];
+    if (!roles.includes("grid")) msgs.push("No grid meter selected: import, export and the bill check stay empty for these dates unless it was imported before.");
+    if (!roles.includes("battery")) msgs.push("No battery selected: until it is imported, solar for these dates includes what the battery gave back (house use, import and export are not affected).");
+    $("#imp-warn").textContent = msgs.join(" ");
+  };
+  sels().forEach((s) => (s.onchange = warn));
+  warn();
+  $("#imp-go").onclick = async () => {
+    const roles = Object.fromEntries(sels().map((s) => [s.dataset.dev, s.disabled ? "ignore" : s.value]));
+    $("#imp-go").disabled = true; $("#imp-go").textContent = "Importing…";
+    const r = await postJSON("/api/import/portal", { files: await readFiles(), roles });
+    $("#imp-go").disabled = false; $("#imp-go").textContent = "Import";
+    if (!r.ok) return toast("Not imported: " + r.error, true);
+    $("#imp-preview").innerHTML = "";
+    $("#imp-files").value = ""; impFiles = null; $("#imp-check").disabled = true;
+    toast(`Imported ${r.written} five-minute readings on ${r.days.length} day(s)` + (r.skipped ? `; ${r.skipped} already logged by the dashboard were kept` : ""));
+    loadImportSummary();
+  };
+};
 
 // ================================================================== meter roles & battery
 let meterCfg = null;

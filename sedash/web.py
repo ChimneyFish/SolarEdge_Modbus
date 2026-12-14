@@ -17,6 +17,7 @@ from .energy import METER_ROLES
 from .modbus import ModbusError, SolarEdge
 from .poller import LIVE_FIELDS, NO_TARGET, Poller
 from .store import BUCKET, ENERGY_FIELDS
+from . import portal_import
 from .presets import PRESETS
 from .tariff import Tariff
 
@@ -43,6 +44,7 @@ def _date_arg(name, default=None):
 
 def create_app(poller: Poller, analytics: Analytics, config: Config, read_only: bool, write_token: str | None):
     app = Flask(__name__, static_folder=None)
+    app.config["MAX_CONTENT_LENGTH"] = 64 * 1024 * 1024  # history uploads: a year of 5-minute data is ~6 MB a device
     store = analytics.store
 
     def require_token():
@@ -226,6 +228,42 @@ def create_app(poller: Poller, analytics: Analytics, config: Config, read_only: 
         analytics.kwp, analytics.tariff = kwp, tariff
         log.warning("SITE settings changed: %s kWp, tariff %s (from %s)", kwp, tariff.rev, request.remote_addr)
         return jsonify({"ok": True, "now": tariff.describe_now(), "configured": tariff.configured})
+
+    # ---- history import from the SolarEdge monitoring portal
+    @app.post("/api/import/portal")
+    def import_portal():
+        """Body: {"files": [{"name", "text"}], "roles": {device: role}, "dry_run": bool}.
+
+        Dry run (or no roles): list the devices found with a guessed role. Otherwise import."""
+        require_token()
+        if read_only:
+            return write_error("dashboard is read-only", 403)
+        body = _json_body()
+        files = [(str(f.get("name", "file"))[:200], str(f.get("text", ""))) for f in body.get("files") or []
+                 if isinstance(f, dict)]
+        if not files:
+            return write_error("no files uploaded")
+        try:
+            devices = portal_import.scan(files)
+            roles = body.get("roles")
+            if body.get("dry_run") or not isinstance(roles, dict):
+                return jsonify({"ok": True, "devices": devices, "roles": portal_import.ROLE_LABELS})
+            bad = [r for r in roles.values() if r not in portal_import.ROLES]
+            if bad:
+                return write_error(f"unknown role {bad[0]!r}")
+            used = [r for r in roles.values() if r != "ignore"]
+            dup = next((r for r in set(used) if used.count(r) > 1), None)
+            if dup:
+                return write_error(f"two devices are set as {portal_import.ROLE_LABELS[dup]}")
+            parts = portal_import.buckets(files, roles, BUCKET)
+        except portal_import.ImportError_ as e:
+            return write_error(str(e))
+        res = store.import_portal(parts)
+        return jsonify({"ok": True, **res, "summary": store.portal_summary()})
+
+    @app.get("/api/import/portal")
+    def import_portal_summary():
+        return jsonify(store.portal_summary())
 
     # ---- inverter controls
     @app.get("/api/settings")

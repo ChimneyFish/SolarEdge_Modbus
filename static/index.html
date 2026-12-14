@@ -304,6 +304,17 @@
     <div class="row-end site-foot"><span class="muted small" id="s-now"></span><span class="muted small" id="s-status"></span>
       <button class="btn" id="s-save" disabled>Save</button></div>
     <div class="muted small" id="s-storage"></div>
+
+    <h3 class="site-h">Import older history from SolarEdge monitoring</h3>
+    <p class="muted small">In the SolarEdge monitoring site open <b>Analysis</b>, select the grid meter, the production meter
+      (or inverter) and the battery, choose 5-minute, 15-minute or hourly resolution and export to CSV. You can upload
+      the devices in separate files or together. Days and times this dashboard logged itself are never overwritten.</p>
+    <div class="site-row">
+      <label>CSV export(s)<input type="file" id="imp-files" accept=".csv,text/csv" multiple></label>
+      <button type="button" class="btn ghost sm" id="imp-check" disabled>Check files</button>
+    </div>
+    <div id="imp-preview"></div>
+    <div class="muted small" id="imp-status"></div>
   </div>
 
   <div class="ctl-header">
