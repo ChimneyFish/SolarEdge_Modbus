@@ -5,11 +5,15 @@ import csv
 import datetime as dt
 import io
 import logging
+import json
 import re
+import shutil
+import tempfile
 import time
+import zipfile
 from pathlib import Path
 
-from flask import Flask, Response, abort, jsonify, request, send_from_directory
+from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory
 
 from .analytics import Analytics, downsample
 from .config import Config
@@ -264,6 +268,114 @@ def create_app(poller: Poller, analytics: Analytics, config: Config, read_only: 
     @app.get("/api/import/portal")
     def import_portal_summary():
         return jsonify(store.portal_summary())
+
+    # ---- backup / restore: everything needed to rebuild the dashboard on another machine
+    @app.get("/api/backup")
+    def backup():
+        """A .zip with a consistent copy of history.db, config.json and a short manifest."""
+        require_token()
+        tmp = Path(tempfile.mkdtemp(prefix="sedash-backup-"))
+        try:
+            db = tmp / "history.db"
+            store.backup_to(db)
+            stats = store.stats()
+            manifest = {"app": "solaredge-dashboard", "format": 1, "created": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+                        "first_day": stats["first_day"], "rollups": stats["rollups"], "raw_samples": stats["raw_samples"]}
+            out = tmp / "backup.zip"
+            with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+                z.write(db, "history.db")
+                z.writestr("config.json", json.dumps(config._load(), indent=2) + "\n")
+                z.writestr("manifest.json", json.dumps(manifest, indent=2) + "\n")
+            db.unlink()
+            name = f"solaredge-backup-{dt.date.today().isoformat()}.zip"
+            resp = send_file(out, mimetype="application/zip", as_attachment=True, download_name=name, max_age=0)
+            resp.call_on_close(lambda: shutil.rmtree(tmp, ignore_errors=True))
+            log.warning("BACKUP downloaded (%d five-minute rows) by %s", stats["rollups"], request.remote_addr)
+            return resp
+        except Exception:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
+
+    def apply_settings(cfg: dict) -> list[str]:
+        """Apply the settings saved in a backup, the same way the Settings tab would. Returns what changed."""
+        done, values = [], {}
+        if "tariff" in cfg or "system_kwp" in cfg:
+            tariff = Tariff(cfg.get("tariff"))  # ValueError -> caller
+            kwp = cfg.get("system_kwp")
+            kwp = float(kwp) if isinstance(kwp, (int, float)) and 0 < kwp <= 10000 else None
+            values.update(system_kwp=kwp, tariff=tariff.cfg)
+            analytics.kwp, analytics.tariff = kwp, tariff
+            done.append("rates and system size")
+        roles = cfg.get("meter_roles")
+        if isinstance(roles, dict) and all(r in METER_ROLES for r in roles.values()):
+            values.update(meter_roles={str(k): v for k, v in roles.items()},
+                          production_separate=bool(cfg.get("production_separate", False)))
+            poller.flow.meter_roles = values["meter_roles"]
+            poller.flow.production_separate = values["production_separate"]
+            poller._full_due = True
+            done.append("meter roles")
+        cap = cfg.get("battery_capacity_wh")
+        if isinstance(cap, (int, float)) and 1000 <= cap <= 100000:
+            values.update(battery_capacity_wh=float(cap), battery_capacity_learned=bool(cfg.get("battery_capacity_learned")))
+            poller.estimator.capacity_wh, poller.estimator.learned = float(cap), values["battery_capacity_learned"]
+            done.append("battery capacity")
+        host = str(cfg.get("host") or "").strip()
+        port, unit = cfg.get("port", 1502), cfg.get("unit", 1)
+        if HOST_RE.match(host) and isinstance(port, int) and 1 <= port <= 65535 and isinstance(unit, int) and 1 <= unit <= 247:
+            values.update(host=host, port=port, unit=unit)
+            cur = poller.se
+            if cur is None or (cur.host, cur.port, cur.unit) != (host, port, unit):
+                poller.switch(SolarEdge(host, port, unit))
+            done.append(f"inverter {host}:{port}")
+        if values:
+            config.update(**values)
+        poller.wake.set()
+        return done
+
+    @app.post("/api/backup/restore")
+    def restore():
+        """Multipart upload: ``backup`` (.zip from /api/backup, or a bare history.db) and ``settings`` (1 = apply them too)."""
+        require_token()
+        if read_only:
+            return write_error("dashboard is read-only", 403)
+        request.max_content_length = 2 * 1024 ** 3  # years of history; streamed to a temp file, not held in memory
+        f = request.files.get("backup")
+        if f is None or not f.filename:
+            return write_error("choose a backup file")
+        tmp = Path(tempfile.mkdtemp(prefix="sedash-restore-"))
+        try:
+            up = tmp / "upload"
+            f.save(up)
+            cfg = None
+            db = tmp / "history.db"
+            if zipfile.is_zipfile(up):
+                with zipfile.ZipFile(up) as z:
+                    names = set(z.namelist())
+                    if "history.db" not in names:
+                        return write_error("this .zip is not a dashboard backup (no history.db inside)")
+                    with z.open("history.db") as src, open(db, "wb") as dst:
+                        shutil.copyfileobj(src, dst, 1 << 20)
+                    if "config.json" in names:
+                        try:
+                            cfg = json.loads(z.read("config.json"))
+                        except ValueError:
+                            cfg = None
+            else:
+                up.rename(db)
+            try:
+                result = store.restore_from(db)
+            except ValueError as e:
+                return write_error(str(e))
+            result["settings"] = []
+            if request.form.get("settings") in ("1", "true", "on") and isinstance(cfg, dict):
+                try:
+                    result["settings"] = apply_settings(cfg)
+                except (ValueError, OSError) as e:
+                    result["settings_error"] = str(e)
+            log.warning("RESTORE from %s by %s: %s", f.filename, request.remote_addr, result)
+            return jsonify({"ok": True, **result})
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
     # ---- inverter controls
     @app.get("/api/settings")

@@ -315,6 +315,20 @@
     </div>
     <div id="imp-preview"></div>
     <div class="muted small" id="imp-status"></div>
+
+    <h3 class="site-h">Backup &amp; restore</h3>
+    <p class="muted small">The backup is one .zip with all history (every 5-minute reading, imported portal data and the
+      recent 3-second samples) plus these settings. Restore it on another machine, such as a Raspberry Pi, to carry on
+      where this one left off. Restoring merges: history already on that machine is kept.</p>
+    <div class="site-row">
+      <button type="button" class="btn ghost sm" id="bk-download">Download backup</button>
+    </div>
+    <div class="site-row">
+      <label>Backup file<input type="file" id="bk-file" accept=".zip,.db,application/zip"></label>
+      <label class="check"><input type="checkbox" id="bk-settings" checked> Also restore settings (inverter address, meters, battery, rates)</label>
+      <button type="button" class="btn ghost sm" id="bk-restore" disabled>Restore</button>
+    </div>
+    <div class="muted small" id="bk-status"></div>
   </div>
 
   <div class="ctl-header">

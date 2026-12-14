@@ -1,5 +1,5 @@
 // Settings tab: connection, meter roles & battery, site & electricity rates, inverter controls.
-import { $, $$, esc, fmtRate, fmtW, getJSON, isNum, postJSON, state, toast } from "./util.js";
+import { $, $$, esc, fmtRate, fmtW, getJSON, isNum, postJSON, state, toast, writeToken } from "./util.js";
 
 export function loadSettingsTab() {
   loadSettings(); loadConnection(); loadMeterRoles(); loadSite(); loadImportSummary();
@@ -199,6 +199,50 @@ $("#imp-check").onclick = async () => {
     toast(`Imported ${r.written} five-minute readings on ${r.days.length} day(s)` + (r.skipped ? `; ${r.skipped} already logged by the dashboard were kept` : ""));
     loadImportSummary();
   };
+};
+
+// ================================================================== backup & restore
+$("#bk-download").onclick = async () => {
+  const b = $("#bk-download");
+  b.disabled = true; b.textContent = "Preparing backup…";
+  try {
+    const r = await fetch("/api/backup", { headers: { "X-Write-Token": writeToken() } });
+    if (!r.ok) throw new Error(`${r.status} ${(await r.text()).replace(/<[^>]+>/g, " ").trim().slice(0, 160)}`);
+    const name = (r.headers.get("Content-Disposition") || "").match(/filename="?([^";]+)/)?.[1] || "solaredge-backup.zip";
+    const url = URL.createObjectURL(await r.blob());
+    const a = Object.assign(document.createElement("a"), { href: url, download: name });
+    document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  } catch (e) { toast("Backup failed: " + e.message, true); }
+  b.disabled = false; b.textContent = "Download backup";
+};
+$("#bk-file").onchange = (e) => { $("#bk-restore").disabled = !e.target.files.length; };
+$("#bk-restore").onclick = async () => {
+  const f = $("#bk-file").files[0];
+  if (!f) return;
+  const b = $("#bk-restore");
+  b.disabled = true; b.textContent = "Restoring…";
+  $("#bk-status").textContent = `Uploading ${(f.size / 1e6).toFixed(1)} MB…`;
+  const fd = new FormData();
+  fd.append("backup", f);
+  fd.append("settings", $("#bk-settings").checked ? "1" : "0");
+  let j;
+  try {
+    const r = await fetch("/api/backup/restore", { method: "POST", headers: { "X-Write-Token": writeToken() }, body: fd });
+    const txt = await r.text();
+    try { j = JSON.parse(txt); } catch { j = { ok: false, error: txt.replace(/<[^>]+>/g, " ").trim().slice(0, 200) }; }
+  } catch (e) { j = { ok: false, error: String(e) }; }
+  b.textContent = "Restore";
+  if (!j.ok) { b.disabled = false; $("#bk-status").textContent = ""; return toast("Not restored: " + j.error, true); }
+  $("#bk-file").value = "";
+  const parts = [`Restored ${j.buckets} five-minute readings on ${j.days} day(s)`];
+  if (j.first_day) parts.push(`history now covers ${j.first_day} to ${j.last_day}`);
+  if (j.settings?.length) parts.push("settings applied: " + j.settings.join(", "));
+  if (j.settings_error) parts.push("settings not applied: " + j.settings_error);
+  $("#bk-status").textContent = parts.join("; ") + ".";
+  toast(parts[0]);
+  if (j.settings?.length) loadSettingsTab();
+  loadImportSummary();
 };
 
 // ================================================================== meter roles & battery

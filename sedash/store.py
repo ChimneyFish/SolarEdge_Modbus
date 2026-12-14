@@ -396,6 +396,89 @@ class Store:
                     written, len(days), len(ts) - len(todo))
         return {"written": written, "skipped": len(ts) - len(todo), "days": sorted(days)}
 
+    # ---- backup / restore (move the history to another machine)
+    def backup_to(self, dest: Path):
+        """Write a consistent copy of the whole database to ``dest`` (SQLite online backup)."""
+        self.flush()
+        out = sqlite3.connect(str(dest))
+        try:
+            with self.lock:
+                self.db.backup(out)
+        finally:
+            out.close()
+
+    def restore_from(self, src: Path) -> dict:
+        """Merge the history in another dashboard database into this one.
+
+        A 5-minute bucket present in both keeps the copy that covers more of those 5 minutes, so
+        restoring the same backup twice changes nothing. Raw samples and imported portal readings
+        are added where missing. The bucket being filled right now is never touched.
+        """
+        src = Path(src)
+        try:
+            chk = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
+            try:
+                tables = {r[0] for r in chk.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            finally:
+                chk.close()
+        except sqlite3.DatabaseError as e:
+            raise ValueError(f"not a dashboard history database ({e})") from None
+        if "rollup_5m" not in tables:
+            raise ValueError("not a dashboard history database (no rollup_5m table)")
+
+        with self.lock:
+            now_bucket = int(time.time() // BUCKET) * BUCKET
+            if self._bucket is not None:
+                now_bucket = min(now_bucket, self._bucket.t)
+            self._flush_bucket()
+            self.db.execute("ATTACH DATABASE ? AS bk", (str(src),))
+            try:
+                def cols(table):
+                    mine = [r[1] for r in self.db.execute(f"PRAGMA main.table_info({table})")]
+                    theirs = {r[1] for r in self.db.execute(f"PRAGMA bk.table_info({table})")}
+                    return ",".join(c for c in mine if c in theirs)
+
+                rc = cols("rollup_5m")
+                # buckets the backup has and we lack, or where the backup's copy covers more time
+                self.db.execute("""CREATE TEMP TABLE IF NOT EXISTS restore_t (t INTEGER PRIMARY KEY)""")
+                self.db.execute("DELETE FROM temp.restore_t")
+                self.db.execute("""INSERT INTO temp.restore_t SELECT b.t FROM bk.rollup_5m b
+                                   LEFT JOIN main.rollup_5m m ON m.t = b.t
+                                   WHERE b.t < ? AND (m.t IS NULL OR b.secs > m.secs + 1)""", (now_bucket,))
+                days = [r[0] for r in self.db.execute(
+                    "SELECT DISTINCT day FROM bk.rollup_5m WHERE t IN (SELECT t FROM temp.restore_t)")]
+                buckets = self.db.execute(f"""INSERT OR REPLACE INTO main.rollup_5m ({rc})
+                    SELECT {rc} FROM bk.rollup_5m WHERE t IN (SELECT t FROM temp.restore_t)""").rowcount
+                # whether a restored bucket came from a portal import travels with it
+                self.db.execute("DELETE FROM main.portal_owned WHERE t IN (SELECT t FROM temp.restore_t)")
+                raw = portal = 0
+                if "portal_owned" in tables:
+                    self.db.execute("""INSERT OR IGNORE INTO main.portal_owned SELECT t FROM bk.portal_owned
+                                       WHERE t IN (SELECT t FROM temp.restore_t)""")
+                if "portal_5m" in tables:
+                    portal = self.db.execute("INSERT OR IGNORE INTO main.portal_5m (t, role, data) "
+                                             "SELECT t, role, data FROM bk.portal_5m").rowcount
+                if "samples" in tables:
+                    sc = cols("samples")
+                    raw = self.db.execute(f"INSERT OR IGNORE INTO main.samples ({sc}) SELECT {sc} FROM bk.samples "
+                                          "WHERE t >= ? AND t < ?",
+                                          (time.time() - self.raw_days * 86400, now_bucket)).rowcount
+                if "meta" in tables:  # old CSV logs already imported there: don't import them again
+                    self.db.execute("INSERT OR IGNORE INTO main.meta SELECT k, v FROM bk.meta WHERE k LIKE 'csv:%'")
+                self.db.commit()
+            except Exception:
+                self.db.rollback()
+                raise
+            finally:
+                self.db.execute("DROP TABLE IF EXISTS temp.restore_t")
+                self.db.execute("DETACH DATABASE bk")
+            for d in days:
+                self.rev[d] += 1
+            first = self.db.execute("SELECT MIN(day), MAX(day) FROM rollup_5m").fetchone()
+        log.warning("HISTORY restored from backup: %d 5-minute buckets on %d days, %d raw samples", buckets, len(days), raw)
+        return {"buckets": buckets, "days": len(days), "raw_samples": raw, "portal_readings": portal,
+                "first_day": first[0], "last_day": first[1]}
+
     def portal_summary(self) -> dict:
         with self.lock:
             r = self.db.execute("SELECT COUNT(*), MIN(t), MAX(t) FROM portal_owned").fetchone()
