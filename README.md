@@ -23,6 +23,7 @@ It runs on your own network and talks directly to the inverter, with no cloud ac
 - [Changing inverter settings](#changing-inverter-settings)
 - [Configuration reference](#configuration-reference)
 - [Data and files](#data-and-files)
+- [Backup, restore and moving to a Raspberry Pi](#backup-restore-and-moving-to-a-raspberry-pi)
 - [Troubleshooting](#troubleshooting)
 - [Testing without an inverter](#testing-without-an-inverter)
 - [HTTP API](#http-api)
@@ -352,9 +353,51 @@ Written by the Settings tab. You normally don't edit it by hand. `config.example
 
 Size: about 4.5 MB per day of raw samples (≈ 65 MB at the default 14 days, a rolling window) plus about 55–60 MB per year of 5-minute history.
 
-The database is written in batches every 30 s (and every 5 minutes for the rollups) to go easy on SD cards. It can be opened with any SQLite tool (`sqlite3 data/history.db`). To back it up while the dashboard runs, use `sqlite3 data/history.db ".backup backup.db"`.
+The database is written in batches every 30 s (and every 5 minutes for the rollups) to go easy on SD cards. It can be opened with any SQLite tool (`sqlite3 data/history.db`). To back it up while the dashboard runs, use **Download backup** (next section) or `sqlite3 data/history.db ".backup backup.db"`.
 
 **Upgrading from the CSV version:** on first start, the daily `YYYY-MM-DD.csv` / `.csv.gz` logs in the data folder are imported into `history.db` automatically (once). Older logs have no counter columns, so their totals come from power readings. Afterwards the CSV files and `baseline.json` are no longer used and can be deleted or archived.
+
+---
+
+## Backup, restore and moving to a Raspberry Pi
+
+*Settings → Site & electricity rates → Backup & restore*:
+
+- **Download backup** saves `solaredge-backup-YYYY-MM-DD.zip`. It holds a consistent copy of `history.db` (all 5-minute history, imported portal data and the recent 3-second samples), your `config.json` and a small `manifest.json`. It can be taken while the dashboard runs.
+- **Restore** uploads such a .zip (or a bare `history.db`) and **merges** it: history the machine already has is kept, and buckets missing from it are added. Where both have the same 5 minutes, the copy that covers more of them wins, so restoring the same backup twice changes nothing. With **Also restore settings** ticked, the inverter address, meter roles, battery capacity, system size and rates are applied straight away. No restart is needed.
+
+Scripted backups (add `-H "X-Write-Token: …"` if a token is set):
+
+```bash
+curl -fsS -o solaredge-backup.zip http://127.0.0.1:8050/api/backup
+curl -fsS -F backup=@solaredge-backup.zip -F settings=1 http://127.0.0.1:8050/api/backup/restore
+```
+
+### Running on a Raspberry Pi
+
+Any Raspberry Pi that runs Docker works (Pi 3B+, 4, 5 or Zero 2 W). Use **Raspberry Pi OS Lite, 64-bit** for the best results. The image is built from `python:3.12-slim`, which exists for ARM, so the same `docker compose` file builds on the Pi. The dashboard uses little CPU, and the database writes in batches to spare the SD card. A USB SSD is still the better choice for years of logging.
+
+1. **Install Docker on the Pi** (official convenience script), then log out and back in:
+   ```bash
+   curl -fsSL https://get.docker.com | sh
+   sudo usermod -aG docker $USER
+   ```
+2. **Get the code and start it:**
+   ```bash
+   git clone https://github.com/ChimneyFish/SolarEdge_Modbus.git SolarEdge && cd SolarEdge
+   mkdir -p docker-data
+   ```
+   The Pi is usually headless, so edit `docker-compose.yml` before the first start:
+   - set `ports` to `"8050:8050"` so you can open it from your PC;
+   - set `SE_WRITE_TOKEN` to a secret, because anyone on the LAN can now reach it;
+   - set `TZ` to your time zone;
+   - leave `user: "1000:1000"`, which matches the Pi's first user (check with `id -u`).
+
+   Then run `docker compose up -d --build` (the first build takes a few minutes on a Pi).
+3. **On the old machine:** download a backup, then stop that dashboard with `docker compose down`. **The inverter accepts only one Modbus TCP client**, so two dashboards would keep knocking each other off.
+4. **On the Pi:** open `http://<pi-address>:8050`, enter the write token in *Settings → Inverter controls* if you set one, then restore the backup with *Also restore settings* ticked. The Pi connects to the inverter with your old settings. Readings between stopping the old machine and the restore are not recorded, so do steps 3 and 4 back to back.
+
+Give the Pi a fixed address (a DHCP reservation in your router), so you can always find the dashboard.
 
 ---
 
@@ -414,6 +457,8 @@ The web page uses a small JSON API you can also use from scripts:
 | `GET /api/daily?days=30` | Per-day totals for the last N days (kept for scripts). |
 | `GET/POST /api/site` | Read or change system size and electricity rates. |
 | `GET /api/storage` | History database size and range. |
+| `GET /api/backup` | Download a backup .zip (history.db + config.json). |
+| `POST /api/backup/restore` | Multipart `backup=<file>`, `settings=1`: merge a backup into this history and optionally apply its settings. |
 | `GET /api/current-settings` | All configuration sections (as shown on Current settings). |
 | `POST /api/current-settings/refresh` | Re-read the settings from the inverter. |
 | `GET /api/settings` | Writable controls and their current values. |
