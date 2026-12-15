@@ -257,6 +257,9 @@ class Store:
             self.db.execute("""CREATE TABLE IF NOT EXISTS portal_5m (t INTEGER NOT NULL, role TEXT NOT NULL,
                 data TEXT NOT NULL, PRIMARY KEY (t, role)) WITHOUT ROWID""")
             self.db.execute("CREATE TABLE IF NOT EXISTS portal_owned (t INTEGER PRIMARY KEY)")
+            # garage inverter (display only): 5-minute register averages and energy, as JSON
+            self.db.execute("""CREATE TABLE IF NOT EXISTS garage_5m (t INTEGER PRIMARY KEY, day TEXT NOT NULL,
+                n INTEGER NOT NULL, secs REAL NOT NULL, data TEXT NOT NULL)""")
             # columns added by later versions
             for table, cols, typ in (("samples", SAMPLE_FIELDS, None), ("rollup_5m", ROLLUP_COLS, "REAL")):
                 have = {r[1] for r in self.db.execute(f"PRAGMA table_info({table})")}
@@ -463,6 +466,9 @@ class Store:
                     raw = self.db.execute(f"INSERT OR IGNORE INTO main.samples ({sc}) SELECT {sc} FROM bk.samples "
                                           "WHERE t >= ? AND t < ?",
                                           (time.time() - self.raw_days * 86400, now_bucket)).rowcount
+                if "garage_5m" in tables:
+                    self.db.execute("INSERT OR IGNORE INTO main.garage_5m (t, day, n, secs, data) "
+                                    "SELECT t, day, n, secs, data FROM bk.garage_5m WHERE t < ?", (now_bucket,))
                 if "meta" in tables:  # old CSV logs already imported there: don't import them again
                     self.db.execute("INSERT OR IGNORE INTO main.meta SELECT k, v FROM bk.meta WHERE k LIKE 'csv:%'")
                 self.db.commit()
@@ -478,6 +484,40 @@ class Store:
         log.warning("HISTORY restored from backup: %d 5-minute buckets on %d days, %d raw samples", buckets, len(days), raw)
         return {"buckets": buckets, "days": len(days), "raw_samples": raw, "portal_readings": portal,
                 "first_day": first[0], "last_day": first[1]}
+
+    # ---- garage inverter (display only, never part of the import/export or bill maths)
+    GARAGE_ENERGY = ("pv_wh", "load_wh", "batt_chg_wh", "batt_dis_wh")
+
+    def garage_write(self, t: int, n: int, secs: float, data: dict):
+        with self.lock:
+            self.db.execute("INSERT OR REPLACE INTO garage_5m VALUES (?, ?, ?, ?, ?)",
+                            (t, day_of(t), n, secs, json.dumps(data, separators=(",", ":"))))
+            self.db.commit()
+
+    def garage_days(self, d0: str, d1: str) -> list[dict]:
+        """Per-day garage energy (Wh) and coverage for days d0..d1 (inclusive)."""
+        out: dict[str, dict] = {}
+        with self.lock:
+            rows = self.db.execute("SELECT day, secs, data FROM garage_5m WHERE day BETWEEN ? AND ? ORDER BY t", (d0, d1)).fetchall()
+        for day, secs, data in rows:
+            d = out.setdefault(day, {"day": day, "secs": 0.0, **{k: 0.0 for k in self.GARAGE_ENERGY}})
+            d["secs"] += secs
+            j = json.loads(data)
+            for k in self.GARAGE_ENERGY:
+                d[k] += j.get(k) or 0
+        return [{**d, **{k: round(d[k], 1) for k in (*self.GARAGE_ENERGY, "secs")}} for d in out.values()]
+
+    def garage_totals(self, d0: str, d1: str) -> dict:
+        tot = {k: 0.0 for k in self.GARAGE_ENERGY}
+        for d in self.garage_days(d0, d1):
+            for k in self.GARAGE_ENERGY:
+                tot[k] += d[k]
+        return {k: round(v, 1) for k, v in tot.items()}
+
+    def garage_series(self, start: float, end: float) -> list[dict]:
+        with self.lock:
+            rows = self.db.execute("SELECT t, data FROM garage_5m WHERE t >= ? AND t < ? ORDER BY t", (int(start), end)).fetchall()
+        return [{"t": t, **json.loads(d)} for t, d in rows]
 
     def portal_summary(self) -> dict:
         with self.lock:

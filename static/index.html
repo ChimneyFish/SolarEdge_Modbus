@@ -24,6 +24,7 @@
     <button class="tab" data-tab="inverter">Inverter</button>
     <button class="tab" data-tab="meter">Meter</button>
     <button class="tab" data-tab="battery">Battery</button>
+    <button class="tab" data-tab="garage">Garage</button>
     <button class="tab" data-tab="current">Current settings</button>
     <button class="tab" data-tab="settings">Settings</button>
     <button class="tab" data-tab="raw">Registers</button>
@@ -202,6 +203,29 @@
 
 <!-- ============================ BATTERY ============================ -->
 <section class="page" id="page-battery"><div id="batteries"></div></section>
+
+<!-- ============================ GARAGE ============================ -->
+<section class="page" id="page-garage">
+  <div class="card">
+    <h2>Garage inverter</h2>
+    <div class="muted small" id="g-status">Loading…</div>
+    <p class="muted small">Read from the inverter's Wi-Fi dongle on your own network, never through the vendor cloud.
+      For information only: the garage is not part of the import, export or bill check figures.</p>
+  </div>
+  <div id="g-body" class="hidden">
+    <div class="cols">
+      <div class="card"><h2>Now</h2><dl class="kv" id="g-now"></dl></div>
+      <div class="card"><h2>Today</h2><dl class="kv" id="g-today"></dl></div>
+    </div>
+    <div class="card"><h2>Last 30 days</h2><div id="g-days"></div></div>
+    <div class="card"><h2>All readings</h2>
+      <p class="muted small">Values marked <span class="unconf">unconfirmed</span> are taken from a register map for
+        this inverter family and still need checking against the inverter's display.</p>
+      <div id="g-rows"></div>
+      <details><summary class="muted small">Raw registers</summary><div id="g-raw"></div></details>
+    </div>
+  </div>
+</section>
 
 <!-- ============================ CURRENT SETTINGS ============================ -->
 <section class="page" id="page-current">
