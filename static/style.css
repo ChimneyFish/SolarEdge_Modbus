@@ -55,8 +55,8 @@ main { padding: 18px 20px 40px; max-width: 1400px; margin: 0 auto; }
 .grid-top { display: grid; grid-template-columns: minmax(320px, 460px) 1fr; gap: 16px; margin-bottom: 16px; }
 @media (max-width: 900px) { .grid-top { grid-template-columns: 1fr; } }
 .flow-card { margin: 0; }
-#flow { width: 100%; height: auto; display: block; }
-#flow-lines path { stroke: var(--border); stroke-width: 4; fill: none; stroke-linecap: round; }
+.flow { width: 100%; height: auto; display: block; }
+.flow-lines path { stroke: var(--border); stroke-width: 4; fill: none; stroke-linecap: round; }
 .node circle { fill: var(--surface-2); stroke-width: 3; }
 .n-pv { stroke: var(--solar); } .n-grid { stroke: var(--grid-c); } .n-load { stroke: var(--load); } .n-batt { stroke: var(--batt); }
 .n-inv { fill: var(--surface-2); stroke: var(--text-2); stroke-width: 2; }
@@ -72,7 +72,7 @@ main { padding: 18px 20px 40px; max-width: 1400px; margin: 0 auto; }
 .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
 .sw-pv { background: var(--solar); } .sw-load { background: var(--load); } .sw-grid { background: var(--grid-c); } .sw-batt { background: var(--batt); }
 .socbar { height: 8px; border-radius: 4px; background: var(--surface-2); overflow: hidden; margin-top: 8px; }
-#k-soc-fill { height: 100%; width: 0; background: var(--batt); border-radius: 4px; transition: width .6s; }
+#k-soc-fill, #gk-soc-fill { height: 100%; width: 0; background: var(--batt); border-radius: 4px; transition: width .6s; }
 .today { grid-column: 1 / -1; margin: 0; }
 .today-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; }
 .today-grid .t-val { font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; }

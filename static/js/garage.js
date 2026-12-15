@@ -1,9 +1,40 @@
 // Garage tab: the Sumry inverter read through its Wi-Fi dongle (display only).
+import { flowAnimator, flowSvg } from "./flow.js";
 import { $, esc, fmtKWh, fmtW, getJSON, isNum } from "./util.js";
 
 const v = (x, unit, d = 1) => (isNum(x) ? `${x.toFixed(d)} ${unit}` : "—");
 const kv = (rows) => rows.map(([k, val]) => `<dt>${esc(k)}</dt><dd>${val}</dd>`).join("");
 let lastDays = 0;
+let setFlow = null;
+
+// Diagram and tiles. Grid isn't measured: values_from estimates it from the power balance.
+function renderFlow(x, live) {
+  if (!setFlow) { $("#g-flow").innerHTML = flowSvg("g-", "Garage"); setFlow = flowAnimator("g-", "#page-garage"); }
+  const w = (k) => (live && isNum(x[k]) ? x[k] : 0);
+  const bw = w("batt_w"), grid = w("grid_w_est");
+  setFlow("pv", w("pv_w"), true);
+  setFlow("grid", grid, true);
+  setFlow("load", w("load_w"), false);
+  setFlow("batt", bw, bw < 0); // + charging: away from the inverter
+  const txt = (k, s = "") => (live && isNum(x[k]) ? fmtW(Math.abs(x[k])) + s : "");
+  $("#g-fv-pv").textContent = txt("pv_w");
+  $("#g-fv-grid").textContent = txt("grid_w_est", "*");
+  $("#g-fv-load").textContent = txt("load_w");
+  $("#g-fv-batt").textContent = txt("batt_w");
+  $("#g-batt-soc-lbl").textContent = isNum(x.batt_soc) ? `${x.batt_soc}%` : "Battery";
+
+  $("#gk-pv").textContent = fmtW(x.pv_w);
+  $("#gk-pv-sub").textContent = isNum(x.pv_v) ? `panels at ${x.pv_v.toFixed(1)} V` : "";
+  $("#gk-load").textContent = fmtW(x.load_w);
+  $("#gk-load-sub").textContent = isNum(x.load_pct) ? `${x.load_pct}% of the inverter's rating` : "";
+  $("#gk-grid").textContent = isNum(x.grid_w_est) ? fmtW(x.grid_w_est) : "—";
+  $("#gk-grid-sub").textContent = !isNum(x.grid_v) ? "" : x.grid_v < 90 ? "no grid power at the inverter"
+    : x.grid_w_est > 0 ? `▼ drawing from grid · ${x.grid_v.toFixed(0)} V` : `not drawing · grid ${x.grid_v.toFixed(0)} V available`;
+  $("#gk-batt").textContent = isNum(x.batt_w) ? fmtW(Math.abs(x.batt_w)) : "—";
+  $("#gk-soc-fill").style.width = Math.max(0, Math.min(100, x.batt_soc || 0)) + "%";
+  $("#gk-batt-sub").textContent = [isNum(x.batt_w) ? (x.batt_w > 5 ? "▲ charging" : x.batt_w < -5 ? "▼ discharging" : "idle") : "",
+    isNum(x.batt_v) ? `${x.batt_v.toFixed(1)} V` : "", isNum(x.batt_soc) ? `${x.batt_soc}%` : ""].filter(Boolean).join(" · ");
+}
 
 export async function loadGarage(full = false) {
   let g;
@@ -21,14 +52,11 @@ export async function loadGarage(full = false) {
     (d.ip ? ` at ${esc(d.ip)}` : "") + ` · readings every ${g.period_s} s`;
   $("#g-body").classList.toggle("hidden", !g.age_s && g.age_s !== 0);
   const x = g.values || {};
-  const bw = x.batt_w;
+  renderFlow(x, g.connected);
   $("#g-now").innerHTML = kv([
-    ["Solar", fmtW(x.pv_w) + (isNum(x.pv_v) ? ` <span class="muted">at ${x.pv_v.toFixed(1)} V</span>` : "")],
-    ["Garage use", fmtW(x.load_w) + (isNum(x.load_pct) ? ` <span class="muted">(${x.load_pct}% of rating)</span>` : "")],
-    ["Battery", (isNum(x.batt_soc) ? `${x.batt_soc}% · ` : "") + v(x.batt_v, "V") +
-      (isNum(bw) ? ` · ${bw > 0 ? "charging" : bw < 0 ? "discharging" : "idle"} ${fmtW(Math.abs(bw))}` : "")],
     ["Grid (AC input)", v(x.grid_v, "V") + (isNum(x.grid_hz) ? ` · ${x.grid_hz.toFixed(1)} Hz` : "")],
     ["Output", v(x.out_v, "V") + (isNum(x.out_hz) ? ` · ${x.out_hz.toFixed(1)} Hz` : "")],
+    ["Apparent power", v(x.load_va, "VA", 0)],
     ["Temperature", v(x.temp_c, "°C", 0)],
   ]);
   const t = g.today || {};

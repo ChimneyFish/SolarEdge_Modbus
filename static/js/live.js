@@ -1,6 +1,7 @@
 // Overview (power flow, tiles, today, live chart) and the Inverter / Meter / Battery detail pages.
 import { legend, lineChart } from "./charts.js";
-import { $, $$, cssVar, esc, fmt, fmtMoney, fmtRate, fmtTimeS, fmtW, fmtWh, getJSON, isNum, state, storedSet } from "./util.js";
+import { flowAnimator } from "./flow.js";
+import { $, $$, esc, fmt, fmtMoney, fmtRate, fmtTimeS, fmtW, fmtWh, getJSON, isNum, state, storedSet } from "./util.js";
 
 // ------------------------------------------------------------------ connection banner
 function setConn(ok, err) {
@@ -94,9 +95,8 @@ function renderToday(s) {
 }
 
 // ------------------------------------------------------------------ power flow
-const flowState = {};
+const set = flowAnimator("", "#page-overview"); // fwd: outer node -> inverter
 function updateFlow(f, hasBatt) {
-  const set = (id, val, fwd) => { flowState[id] = { w: Math.abs(val || 0), fwd }; }; // fwd: outer node -> inverter
   set("pv", f.pv, true);
   set("grid", f.grid, (f.grid || 0) < 0);
   set("load", f.load, false);
@@ -107,32 +107,6 @@ function updateFlow(f, hasBatt) {
   $("#fv-batt").textContent = hasBatt && isNum(f.battery) ? fmtW(Math.abs(f.battery)) + (state.snap?.battery_estimated ? "*" : "") : "";
   $("#batt-soc-lbl").textContent = hasBatt && isNum(f.soe) ? `${Math.round(f.soe)}%` : "Battery";
 }
-const LINES = { pv: [[210, 88], [210, 160]], grid: [[88, 190], [178, 190]], load: [[332, 190], [242, 190]], batt: [[210, 292], [210, 220]] };
-const LINE_COLOR = { pv: "--solar", grid: "--grid-c", load: "--load", batt: "--batt" };
-let flowPhase = 0, lastFrame = performance.now();
-function animateFlow(now) {
-  const dt = Math.min(0.1, (now - lastFrame) / 1000); lastFrame = now;
-  flowPhase += dt;
-  if ($("#page-overview").classList.contains("active")) {
-    let html = "";
-    for (const [k, [a, b]] of Object.entries(LINES)) {
-      const st = flowState[k], path = $("#ln-" + k);
-      if (!st || st.w < 15) { path.style.stroke = ""; continue; }
-      const col = cssVar(LINE_COLOR[k]);
-      path.style.stroke = col;
-      const speed = 0.25 + Math.min(1.2, Math.sqrt(st.w) / 80); // segments per second
-      for (let i = 0; i < 3; i++) {
-        let p = (flowPhase * speed + i / 3) % 1;
-        if (!st.fwd) p = 1 - p;
-        const x = a[0] + (b[0] - a[0]) * p, y = a[1] + (b[1] - a[1]) * p;
-        html += `<circle class="flowdot" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.5" fill="${col}" stroke="${cssVar("--surface")}" stroke-width="2"/>`;
-      }
-    }
-    $("#flow-dots").innerHTML = html;
-  }
-  requestAnimationFrame(animateFlow);
-}
-requestAnimationFrame(animateFlow);
 
 // ------------------------------------------------------------------ detail pages
 const kv = (rows) => rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");

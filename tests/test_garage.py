@@ -37,6 +37,19 @@ def test_parse_reply_little_endian_words():
     assert parse_reply(bytes(bad), 4501) == {}  # CRC mismatch
 
 
+@pytest.mark.parametrize("pv, load, chg, dis, grid_v, expect", [
+    (0, 621, 0, 28, 120.9, 0.0),       # night: battery covers the garage
+    (0, 600, 0, 0, 120.0, 600.0),      # battery idle: grid passes through
+    (300, 800, 10, 0, 120.0, 750.0),   # solar short, grid tops up load and charging (25 V x 10 A)
+    (1500, 400, 40, 0, 120.0, 0.0),    # solar covers everything
+    (0, 600, 0, 0, 0, 0.0),            # no AC input voltage: no grid
+    (0, 640, 0, 25, 120.0, 0.0),       # 15 W remainder is losses, not grid
+])
+def test_grid_estimate(pv, load, chg, dis, grid_v, expect):
+    regs = {4505: pv, 4512: load, 4506: 250, 4508: chg, 4509: dis, 4502: grid_v * 10}
+    assert values_from(regs)["grid_w_est"] == pytest.approx(expect)
+
+
 def _frame(start, words):
     body = struct.pack(">BBB", 5, 3, 2 * len(words)) + b"".join(struct.pack("<H", w) for w in words)
     from sedash.garage import crc16
