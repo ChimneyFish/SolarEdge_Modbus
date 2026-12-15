@@ -73,6 +73,8 @@ REGISTERS = [
 ]
 REG_BY_KEY = {r[1]: r for r in REGISTERS}
 ENERGY = ("pv_wh", "load_wh", "batt_chg_wh", "batt_dis_wh")
+GRID_PRESENT_V = 90.0  # AC input above this: the grid is connected
+GRID_MIN_W = 60.0      # balance below this is inverter losses, not grid draw
 
 
 # ------------------------------------------------------------------ Modbus RTU framing
@@ -112,6 +114,13 @@ def values_from(regs: dict[int, float]) -> dict[str, float]:
             v[key] = round(regs[reg] * scale, 3)
     if "batt_v" in v and "batt_chg_a" in v and "batt_dis_a" in v:
         v["batt_w"] = round(v["batt_v"] * (v["batt_chg_a"] - v["batt_dis_a"]), 1)  # + charging
+    # The inverter doesn't report grid power. Estimate it from the balance: whatever the garage and
+    # the battery take that solar doesn't cover came from the grid. Small remainders are the
+    # inverter's own losses, not grid draw, and with no grid voltage there is no grid at all.
+    if all(k in v for k in ("load_w", "batt_w", "pv_w")):
+        need = v["load_w"] + v["batt_w"] - v["pv_w"]
+        grid_up = v.get("grid_v", 0) >= GRID_PRESENT_V
+        v["grid_w_est"] = round(need, 1) if grid_up and need > GRID_MIN_W else 0.0
     return v
 
 

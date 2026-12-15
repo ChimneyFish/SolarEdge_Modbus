@@ -400,6 +400,8 @@ Then set the dongle's Wi-Fi to `G-Solar` in the Sun house app over Bluetooth. `s
 3. **Block the dongle from the internet** in the router (firewall rule or parental control for its MAC address). It only needs to reach the dashboard.
 4. **Power-cycle the dongle.** Within a few seconds the Garage tab shows *Connected* and readings arrive every 10 s.
 
+The Garage tab shows a live power-flow diagram like the Overview's: solar, grid, garage and battery around the inverter. The inverter doesn't measure grid power, so the diagram estimates it as whatever the garage and battery draw beyond solar (shown with *). Below 60 W the difference counts as inverter losses, and with no AC input voltage the grid reads 0.
+
 The live register meanings (PV, battery, load, grid) come from the community map of the PowMr protocol, and the tab marks them *unconfirmed*. The settings registers match the inverter's settings exactly. Every 5 minutes the average of every register is stored, so a corrected label also applies to the past.
 
 ---

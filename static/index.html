@@ -45,8 +45,8 @@
   <div class="grid-top">
     <div class="card flow-card">
       <h2>Live power flow</h2>
-      <svg id="flow" viewBox="0 0 420 380" role="img" aria-label="Power flow diagram">
-        <g id="flow-lines">
+      <svg id="flow" class="flow" viewBox="0 0 420 380" role="img" aria-label="Power flow diagram">
+        <g class="flow-lines">
           <path id="ln-pv" d="M210 88 L210 160"/>
           <path id="ln-grid" d="M88 190 L178 190"/>
           <path id="ln-load" d="M242 190 L332 190"/>
@@ -213,8 +213,19 @@
       For information only: the garage is not part of the import, export or bill check figures.</p>
   </div>
   <div id="g-body" class="hidden">
+    <div class="grid-top">
+      <div class="card flow-card"><h2>Live power flow</h2><div id="g-flow"></div>
+        <p class="muted small">* Grid is estimated: the inverter doesn't measure it, so it's what the garage and battery use beyond solar.</p></div>
+      <div class="kpis">
+        <div class="kpi"><div class="k-lbl"><i class="sw sw-pv"></i>Solar production</div><div class="k-val" id="gk-pv">—</div><div class="k-sub" id="gk-pv-sub"></div></div>
+        <div class="kpi"><div class="k-lbl"><i class="sw sw-load"></i>Garage use</div><div class="k-val" id="gk-load">—</div><div class="k-sub" id="gk-load-sub"></div></div>
+        <div class="kpi"><div class="k-lbl"><i class="sw sw-grid"></i>Grid (estimated)</div><div class="k-val" id="gk-grid">—</div><div class="k-sub" id="gk-grid-sub"></div></div>
+        <div class="kpi"><div class="k-lbl"><i class="sw sw-batt"></i>Battery</div><div class="k-val" id="gk-batt">—</div>
+          <div class="socbar"><div id="gk-soc-fill"></div></div><div class="k-sub" id="gk-batt-sub"></div></div>
+      </div>
+    </div>
     <div class="cols">
-      <div class="card"><h2>Now</h2><dl class="kv" id="g-now"></dl></div>
+      <div class="card"><h2>Inverter</h2><dl class="kv" id="g-now"></dl></div>
       <div class="card"><h2>Today</h2><dl class="kv" id="g-today"></dl></div>
     </div>
     <div class="card"><h2>Last 30 days</h2><div id="g-days"></div></div>
