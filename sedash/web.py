@@ -46,7 +46,8 @@ def _date_arg(name, default=None):
     return v
 
 
-def create_app(poller: Poller, analytics: Analytics, config: Config, read_only: bool, write_token: str | None):
+def create_app(poller: Poller, analytics: Analytics, config: Config, read_only: bool, write_token: str | None,
+               garage=None):
     app = Flask(__name__, static_folder=None)
     app.config["MAX_CONTENT_LENGTH"] = 64 * 1024 * 1024  # history uploads: a year of 5-minute data is ~6 MB a device
     store = analytics.store
@@ -268,6 +269,39 @@ def create_app(poller: Poller, analytics: Analytics, config: Config, read_only: 
     @app.get("/api/import/portal")
     def import_portal_summary():
         return jsonify(store.portal_summary())
+
+    # ---- garage inverter (display only)
+    @app.get("/api/garage")
+    def garage_now():
+        if garage is None:
+            return jsonify({"enabled": False})
+        return jsonify(garage.snapshot())
+
+    @app.get("/api/garage/days")
+    def garage_days():
+        end = _date_arg("end", dt.date.today().isoformat())
+        start = _date_arg("start", (dt.date.fromisoformat(end) - dt.timedelta(days=29)).isoformat())
+        if start > end:
+            abort(400, "start is after end")
+        return jsonify({"days": store.garage_days(start, end), "total": store.garage_totals(start, end)})
+
+    @app.get("/api/garage/series")
+    def garage_series():
+        day = _date_arg("day", dt.date.today().isoformat())
+        t0 = time.mktime(dt.date.fromisoformat(day).timetuple())
+        rows = store.garage_series(t0, t0 + 86400 + 3600)
+        from .garage import REGISTERS
+        keys = {str(r): (k, s) for r, k, _l, s, _u, _ok in REGISTERS}
+        out = []
+        for r in rows:
+            if dt.datetime.fromtimestamp(r["t"]).date().isoformat() != day:
+                continue
+            v = {"t": r["t"]}
+            for reg, val in (r.get("regs") or {}).items():
+                if reg in keys:
+                    v[keys[reg][0]] = round(val * keys[reg][1], 2)
+            out.append(v)
+        return jsonify({"day": day, "rows": out})
 
     # ---- backup / restore: everything needed to rebuild the dashboard on another machine
     @app.get("/api/backup")

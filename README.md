@@ -24,6 +24,7 @@ It runs on your own network and talks directly to the inverter, with no cloud ac
 - [Configuration reference](#configuration-reference)
 - [Data and files](#data-and-files)
 - [Backup, restore and moving to a Raspberry Pi](#backup-restore-and-moving-to-a-raspberry-pi)
+- [Garage inverter (Sumry with a Wi-Fi dongle)](#garage-inverter-sumry-with-a-wi-fi-dongle)
 - [Troubleshooting](#troubleshooting)
 - [Testing without an inverter](#testing-without-an-inverter)
 - [HTTP API](#http-api)
@@ -359,6 +360,50 @@ The database is written in batches every 30 s (and every 5 minutes for the rollu
 
 ---
 
+## Garage inverter (Sumry with a Wi-Fi dongle)
+
+A second, independent inverter can be shown on the **Garage** tab. Supported: Sumry / PowMr-family inverters (tested with a Sumry ECO-LV 3.6KW PLUS) fitted with the Siseli **Plug-RWB1** Wi-Fi dongle, the one used by the *Sun house* and *Solar of Things* apps. The tab shows:
+
+- **Now:** solar, garage use, battery, grid input, output and temperature.
+- **Today:** solar, use, battery charged and discharged (kWh).
+- **Last 30 days:** a table of the same totals per day.
+- **All readings:** every register the inverter returns.
+
+It is **display only**. The garage is not added to the import, export, cost or bill check figures. If the garage hangs off the same utility meter, its grid use is already inside the SolarEdge grid meter's readings.
+
+**No vendor cloud.** Out of the box the dongle reports to Siseli's servers: an HTTP check-in at `dtu.access.solar.siseli.com` (port 80), then unencrypted MQTT to a broker in Hong Kong. The dashboard plays both parts locally, and the dongle never needs the internet. The Sun house app then only works over Bluetooth.
+
+**Raspberry Pi, the easy way (recommended):** let the Pi's own Wi-Fi be the dongle's network, while the Pi's Ethernet port stays on your LAN. From the repository folder on the Pi:
+
+```bash
+sudo ./setup.sh            # SSID/PASS/IFACE/COUNTRY can be overridden: sudo IFACE=wlan1 ./setup.sh
+```
+
+It creates the hotspot `G-Solar` (WPA2, 2.4 GHz), on which the Pi is always `10.42.0.1`. Then it:
+
+- points the dongle's cloud names at the Pi, and sends its port-80 traffic to the dashboard even if it uses a hard-coded IP;
+- blocks that network from your LAN and the internet;
+- writes `docker-compose.override.yml`, which turns on the garage receiver and adds a write token, and starts the dashboard.
+
+Then set the dongle's Wi-Fi to `G-Solar` in the Sun house app over Bluetooth. `sudo ./setup.sh --remove` undoes it all. The built-in Wi-Fi of a Pi 3B+, 4, 5 or Zero 2 W can run the hotspot. Use a USB Wi-Fi adapter (`IFACE=wlan1`) only if the garage is out of range.
+
+**Manual setup (any machine):**
+
+1. **Start the receiver** with the address the dongle can reach this machine on:
+   - Python: `python3 app.py --garage-host 192.168.1.20`. Optional settings: `--garage-http-port` (default 8081), `--garage-mqtt-port` (default 1883) and `--garage-period` (seconds between readings, default 10).
+   - Docker: uncomment the `SE_GARAGE_HOST` line and the two garage ports in `docker-compose.yml`.
+2. **Point the dongle at it** in your router:
+   - **Option A:** add a local DNS entry `dtu.access.solar.siseli.com → <dashboard IP>`.
+   - **Option B:** add a NAT rule sending the dongle's port-80 traffic to the dashboard.
+
+   The dongle calls port 80. With Docker, the compose file maps port 80 to the receiver. Without Docker, forward port 80 to `--garage-http-port`.
+3. **Block the dongle from the internet** in the router (firewall rule or parental control for its MAC address). It only needs to reach the dashboard.
+4. **Power-cycle the dongle.** Within a few seconds the Garage tab shows *Connected* and readings arrive every 10 s.
+
+The live register meanings (PV, battery, load, grid) come from the community map of the PowMr protocol, and the tab marks them *unconfirmed*. The settings registers match the inverter's settings exactly. Every 5 minutes the average of every register is stored, so a corrected label also applies to the past.
+
+---
+
 ## Backup, restore and moving to a Raspberry Pi
 
 *Settings → Site & electricity rates → Backup & restore*:
@@ -457,6 +502,9 @@ The web page uses a small JSON API you can also use from scripts:
 | `GET /api/daily?days=30` | Per-day totals for the last N days (kept for scripts). |
 | `GET/POST /api/site` | Read or change system size and electricity rates. |
 | `GET /api/storage` | History database size and range. |
+| `GET /api/garage` | Garage inverter: connection, live values, today's totals, raw registers. |
+| `GET /api/garage/days?start=&end=` | Garage solar, use and battery kWh per day. |
+| `GET /api/garage/series?day=YYYY-MM-DD` | Garage 5-minute averages for one day. |
 | `GET /api/backup` | Download a backup .zip (history.db + config.json). |
 | `POST /api/backup/restore` | Multipart `backup=<file>`, `settings=1`: merge a backup into this history and optionally apply its settings. |
 | `GET /api/current-settings` | All configuration sections (as shown on Current settings). |

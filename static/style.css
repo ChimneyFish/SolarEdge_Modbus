@@ -359,3 +359,6 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .site-foot { align-items: center; margin-top: 18px; flex-wrap: wrap; }
 .site-foot #s-now { margin-right: auto; }
 #s-storage { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--border); }
+
+/* garage tab */
+.unconf { font-size: 11px; padding: 1px 6px; border-radius: 8px; background: var(--warn-bg, rgba(255, 170, 0, .15)); color: var(--warn, #b7791f); }

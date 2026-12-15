@@ -57,6 +57,17 @@ def parse_args(argv=None):
                     default=_env_int("SE_RAW_DAYS", "SE_RETENTION_DAYS", default=14),
                     help="keep the raw 3-second samples this many days (default 14; env SE_RAW_DAYS). "
                          "5-minute history and all energy totals are kept forever.")
+    g = ap.add_argument_group("garage inverter (Sumry/PowMr via its Siseli RWB1 Wi-Fi dongle, no cloud)")
+    g.add_argument("--garage-host", default=os.environ.get("SE_GARAGE_HOST"),
+                   help="address the dongle can reach this machine on; turns the garage receiver on (env SE_GARAGE_HOST)")
+    g.add_argument("--garage-http-port", type=int, default=_env_int("SE_GARAGE_HTTP_PORT", default=8081),
+                   help="port for the dongle's check-in requests (it calls port 80: forward 80 here; default 8081)")
+    g.add_argument("--garage-mqtt-port", type=int, default=_env_int("SE_GARAGE_MQTT_PORT", default=1883),
+                   help="MQTT port the dongle is told to use (default 1883)")
+    g.add_argument("--garage-bind", default=os.environ.get("SE_GARAGE_BIND", "0.0.0.0"),
+                   help="address the garage receiver listens on (default all)")
+    g.add_argument("--garage-period", type=float, default=float(os.environ.get("SE_GARAGE_PERIOD", 10)),
+                   help="seconds between garage readings (default 10)")
     return ap.parse_args(argv)
 
 
@@ -101,7 +112,14 @@ def main(argv=None):
     poller = Poller(se, a.interval, store, flow, estimator)
     poller.start()
 
-    app = create_app(poller, analytics, config, a.read_only, a.write_token)
+    garage = None
+    if a.garage_host:
+        from .garage import Garage
+        garage = Garage(store, a.garage_host, a.garage_http_port, a.garage_mqtt_port, a.garage_bind, a.garage_period)
+        garage.start_when_ready()
+        atexit.register(garage.flush)
+
+    app = create_app(poller, analytics, config, a.read_only, a.write_token, garage=garage)
     log.info("Dashboard: http://%s:%d  (inverter %s)", a.listen, a.web_port,
              f"{host}:{port} unit {unit}" if host else "not configured - set it in Settings")
     app.run(host=a.listen, port=a.web_port, threaded=True)

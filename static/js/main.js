@@ -1,5 +1,6 @@
 // Boot: theme, tabs, polling. Each tab's code lives in its own module.
 import { loadCurrent } from "./current.js";
+import { loadGarage } from "./garage.js";
 import { loadHistoryTab, redrawHistory } from "./history.js";
 import { loadHistory, pollData, redrawCharts } from "./live.js";
 import "./raw.js";
@@ -28,6 +29,7 @@ function showTab(name, anchor) {
   if (tab === "current") loadCurrent();
   if (tab === "overview") redrawCharts();
   if (tab === "history") loadHistoryTab();
+  if (tab === "garage") loadGarage(true);
   history.replaceState(null, "", "#" + tab);
   if (anchor) setTimeout(() => document.getElementById(anchor)?.scrollIntoView({ behavior: "smooth", block: "start" }), 250);
 }
@@ -53,6 +55,7 @@ pollData().then(() => {
 });
 setInterval(pollData, 2000);
 setInterval(loadHistory, 60000);
+setInterval(() => { if ($("#page-garage").classList.contains("active") && !document.hidden) loadGarage(); }, 5000);
 setInterval(() => {  // keep an open history view current
   if ($("#page-history").classList.contains("active") && !document.hidden) loadHistoryTab();
 }, 300000);
