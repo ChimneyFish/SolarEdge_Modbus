@@ -369,3 +369,5 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 
 /* garage tab */
 .unconf { font-size: 11px; padding: 1px 6px; border-radius: 8px; background: var(--warn-bg, rgba(255, 170, 0, .15)); color: var(--warn, #b7791f); }
+.bill-used { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 0 0 12px; }
+.bill-used b { font-size: 24px; }
