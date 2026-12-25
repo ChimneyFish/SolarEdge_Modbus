@@ -1,10 +1,14 @@
 // Overview cards fed from history: the bill that is running now, and solar from both systems.
 import { billNotes, billTable } from "./bill.js";
 import { barChart, legend, tipRow } from "./charts.js";
-import { $, cssVar, dayLabel, fmtKWh, getJSON, iso, isNum, parseISO } from "./util.js";
+import { $, cssVar, dayLabel, fmtKWh, fmtPct, getJSON, iso, isNum, parseISO } from "./util.js";
 
 const active = () => $("#page-overview").classList.contains("active");
 let prod = null;
+
+const usedTotal = (b) => `<div class="bill-used"><span>Total used</span> <b>${fmtKWh(b.home_wh)}</b>
+  <span class="muted small">${fmtKWh(Math.max(0, b.home_wh - b.import_wh))} self-generated + ${fmtKWh(b.import_wh)} imported</span>
+  ${b.solar_missing_pct >= 1 ? `<span class="bad small">Solar readings are missing for ${fmtPct(b.solar_missing_pct)} of this time, so this is too low.</span>` : ""}</div>`;
 
 async function loadBillCard() {
   const today = iso(new Date()), card = $("#ov-bill-card");
@@ -15,7 +19,7 @@ async function loadBillCard() {
   if (!b || !d.tariff_configured) return;
   const f = (s) => dayLabel(s, { month: "short", day: "numeric" });
   $("#ov-bill-title").innerHTML = `This bill so far <span class="muted small">${f(b.key)} – today · closes ${f(b.closes)}</span>`;
-  $("#ov-bill").innerHTML = billTable(b, d) + billNotes(b, d) + (d.bill_dates ? ""
+  $("#ov-bill").innerHTML = usedTotal(b) + billTable(b, d) + billNotes(b, d) + (d.bill_dates ? ""
     : `<p class="small">Using calendar months. <a href="#settings" class="h-link" data-goto="billing">Enter your bill dates</a> so the bank matches your real bills.</p>`);
 }
 
