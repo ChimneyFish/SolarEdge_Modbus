@@ -1,5 +1,6 @@
 // History tab: day / week / month / year / lifetime views of energy, cost and performance,
 // with period navigation, comparison, calendar heatmap, electrical detail and CSV export.
+import { billNotes, billTable, coverageNote } from "./bill.js";
 import { barChart, heatmap, hideTip, legend, lineChart, tipRow } from "./charts.js";
 import { availableSeries, POWER_SERIES } from "./live.js";
 import {
@@ -7,7 +8,7 @@ import {
   monthLabel, parseISO, state, storedSet,
 } from "./util.js";
 
-const PERIODS = ["day", "week", "month", "year", "lifetime"];
+const PERIODS = ["day", "week", "month", "bill", "year", "lifetime"];
 const H = {
   period: PERIODS.includes(localStorage.getItem("hPeriod")) ? localStorage.getItem("hPeriod") : "day",
   anchor: new Date(),
@@ -18,15 +19,16 @@ const H = {
   table: false,
   token: 0,
   firstDay: null,
+  bills: [],   // [{start, end}] from the bill dates in Settings; empty = calendar months
 };
 H.anchor.setHours(12, 0, 0, 0);
 const hiddenPower = storedSet("hiddenSeries");
 const hiddenBars = storedSet("hiddenDaily");
 
 const ENERGY_SERIES = [  // same entities, same colours as the power chart
-  { key: "home_wh", label: "Home use", color: "--load" },
-  { key: "solar_wh", label: "Solar", color: "--solar" },
-  { key: "import_wh", label: "Grid import", color: "--grid-c" },
+  { key: "home_wh", label: "Total used", color: "--load" },
+  { key: "solar_wh", label: "Produced", color: "--solar" },
+  { key: "import_wh", label: "Imported", color: "--grid-c" },
 ];
 const METRICS = {
   energy: { label: "Energy", series: ENERGY_SERIES, scale: 1000, unit: "kWh", yfmt: (v) => `${v}` },
@@ -35,8 +37,8 @@ const METRICS = {
   yield: { label: "Yield", series: [{ key: "specific_yield", label: "Specific yield", color: "--solar" }], unit: "kWh/kWp", needsKwp: true },
 };
 const CUM = {
-  solar_wh: { label: "Solar", color: "--solar" }, home_wh: { label: "Home use", color: "--load" },
-  import_wh: { label: "Grid import", color: "--grid-c" }, export_wh: { label: "Grid export", color: "--grid-c" },
+  solar_wh: { label: "Produced", color: "--solar" }, home_wh: { label: "Total used", color: "--load" },
+  import_wh: { label: "Imported", color: "--grid-c" }, export_wh: { label: "Exported", color: "--grid-c" },
   savings: { label: "Savings", color: "--accent", money: true },
 };
 const DETAIL = [
@@ -54,7 +56,18 @@ const DETAIL = [
 
 // ------------------------------------------------------------------ periods
 function monthEnd(d) { return new Date(d.getFullYear(), d.getMonth() + 1, 0, 12); }
+/** The bill containing date a (the nearest one if a is outside the list). */
+function billAt(a) {
+  const k = iso(a), hit = H.bills.find((b) => b.start <= k && k <= b.end);
+  return hit || (H.bills.length && k < H.bills[0].start ? H.bills[0] : H.bills[H.bills.length - 1]);
+}
 function range(period, a) {
+  if (period === "bill" && H.bills.length) {
+    const b = billAt(a), y = { month: "short", day: "numeric", year: "numeric" };
+    const y0 = b.start.slice(0, 4) === b.end.slice(0, 4) ? { month: "short", day: "numeric" } : y;
+    return { start: b.start, end: b.end, group: "day", label: `${dayLabel(b.start, y0)} – ${dayLabel(b.end, y)}` };
+  }
+  if (period === "bill") period = "month";
   const today = iso(new Date());
   switch (period) {
     case "day": return { start: iso(a), end: iso(a), group: "day", label: a.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric", year: "numeric" }) };
@@ -76,6 +89,11 @@ function range(period, a) {
   }
 }
 function shift(period, a, n) {
+  if (period === "bill" && H.bills.length) {
+    const b = billAt(a);
+    return n < 0 ? addDays(parseISO(b.start), -1) : addDays(parseISO(b.end), 1);
+  }
+  if (period === "bill") period = "month";
   const d = new Date(a);
   if (period === "day") d.setDate(d.getDate() + n);
   else if (period === "week") d.setDate(d.getDate() + 7 * n);
@@ -85,16 +103,21 @@ function shift(period, a, n) {
 }
 function compareAnchor() {
   if (!H.compare || H.period === "lifetime") return null;
+  if (H.period === "bill" && H.bills.length) {
+    let d = shift("bill", H.anchor, -1);
+    if (H.compare === "year") { d = parseISO(billAt(H.anchor).start); d.setFullYear(d.getFullYear() - 1); }
+    return iso(d) < H.bills[0].start ? null : d;
+  }
   if (H.compare === "prev" || H.period === "year") return shift(H.period, H.anchor, -1);
   if (H.period === "week") return addDays(H.anchor, -364); // same weekday, a year earlier
   const d = new Date(H.anchor); d.setFullYear(d.getFullYear() - 1); return d;
 }
-const NOUN = { day: "day", week: "week", month: "month", year: "year" };
+const NOUN = { day: "day", week: "week", month: "month", bill: "bill", year: "year" };
 function compareName(short = false) {
   if (!H.compare) return "";
   const prev = H.compare === "prev" || H.period === "year";
   if (short) return prev ? `prev. ${NOUN[H.period]}` : "last year";
-  return prev ? { day: "Previous day", week: "Previous week", month: "Previous month", year: "Previous year" }[H.period]
+  return prev ? { day: "Previous day", week: "Previous week", month: "Previous month", bill: "Previous bill", year: "Previous year" }[H.period]
     : `Same ${NOUN[H.period]} last year`;
 }
 
@@ -102,6 +125,10 @@ function compareName(short = false) {
 export async function loadHistoryTab() {
   const tok = ++H.token;
   if (!H.firstDay) { try { H.firstDay = (await getJSON("/api/storage")).first_day; } catch { /* keep going */ } }
+  try { H.bills = (await getJSON("/api/billing")).bills; } catch { /* keep the last list */ }
+  if (tok !== H.token) return;
+  const closed = H.bills.filter((b) => b.end < iso(new Date())).pop();
+  if (closed && !localStorage.getItem("hBillStart")) { $("#h-bill-start").value = closed.start; $("#h-bill-end").value = closed.end; }
   const r = range(H.period, H.anchor);
   renderBar(r);
   $("#h-body").classList.add("loading");
@@ -112,6 +139,8 @@ export async function loadHistoryTab() {
     main: getJSON(`/api/energy?start=${r.start}&end=${r.end}&group=${r.group}`),
     days: r.group === "day" ? null : getJSON(`/api/energy?start=${r.start}&end=${r.end}&group=day`),
     series: ["day", "week", "month"].includes(H.period) ? getJSON(seriesRange(r)) : null,
+    bill: H.period === "bill" ? getJSON(`/api/bill?start=${r.start}&end=${r.end < iso(new Date()) ? r.end : iso(new Date())}`) : null,
+    bills: ["year", "lifetime"].includes(H.period) ? getJSON(`/api/bills?start=${r.start}&end=${r.end}`) : null,
   };
   const ca = compareAnchor();
   if (ca) {
@@ -151,7 +180,7 @@ function renderBar(r) {
     if (o.value === "prev") o.textContent = `vs previous ${NOUN[H.period] || "period"}`;
     if (o.value === "year") o.textContent = H.period === "year" ? "vs previous year" : `vs same ${NOUN[H.period] || "period"} last year`;
   });
-  const defRes = { day: "5m", week: "5m", month: "day", year: "month", lifetime: "month" }[H.period];
+  const defRes = { day: "5m", week: "5m", month: "day", bill: "bill", year: "month", lifetime: "month" }[H.period];
   if (!$("#h-res").dataset.touched) $("#h-res").value = defRes;
 }
 
@@ -160,6 +189,7 @@ function renderHistory() {
   hideTip();
   if (!H.data || !$("#page-history").classList.contains("active")) return;
   const { main, cmp } = H.data;
+  renderWarnings(main.total);
   const t = main.total, c = cmp?.total;
   const cur = main.currency, tariff = main.tariff_configured;
   $("#h-empty").classList.toggle("hidden", !!t);
@@ -180,6 +210,12 @@ function renderHistory() {
   renderTable();
 }
 
+function renderWarnings(t) {
+  const miss = t?.solar_missing_pct > 1;
+  $("#h-warn").innerHTML = miss ? `<div class="warn-note"><b>Solar readings are missing for ${fmtPct(t.solar_missing_pct)} of this time</b>, so produced, total used and savings are too low.
+    Imported, exported and the bill are not affected. <a href="#settings" class="h-link" data-goto="tariff">Import your production meter history</a> in Settings to fill it in.</div>` : "";
+}
+
 function delta(a, b, unit = "%") {
   if (!isNum(a) || !isNum(b) || !H.compare) return "";
   if (unit === "pt") { const d = a - b; return `<span class="delta">${d >= 0 ? "▲" : "▼"} ${Math.abs(d).toFixed(0)} pt vs ${compareName(true)}</span>`; }
@@ -191,12 +227,16 @@ function renderKpis(t, c, cur, tariff, main) {
   const multi = H.period !== "day";
   const days = t.days || 1;
   const tiles = [
-    ["Solar", fmtKWh(t.solar_wh), (main.kwp ? `${fmt(t.specific_yield, "kWh/kWp", 2)}` : multi ? `${fmtKWh(t.solar_wh / days)} / day` : `peak ${fmtW(t.pv_peak_w)}`) + delta(t.solar_wh, c?.solar_wh), "sw-pv"],
-    ["Home use", fmtKWh(t.home_wh), (multi ? `${fmtKWh(t.home_wh / days)} / day` : `peak ${fmtW(t.load_peak_w)}`) + delta(t.home_wh, c?.home_wh), "sw-load"],
-    ["Grid import", fmtKWh(t.import_wh), `export ${fmtKWh(t.export_wh)}` + delta(t.import_wh, c?.import_wh), "sw-grid"],
+    ["Total used", fmtKWh(t.home_wh), `${fmtKWh(Math.max(0, t.home_wh - t.import_wh))} self-generated + ${fmtKWh(t.import_wh)} imported` + delta(t.home_wh, c?.home_wh), "sw-load"],
+    ["Produced", fmtKWh(t.solar_wh), (main.kwp ? `${fmt(t.specific_yield, "kWh/kWp", 2)}` : multi ? `${fmtKWh(t.solar_wh / days)} / day` : `peak ${fmtW(t.pv_peak_w)}`) + delta(t.solar_wh, c?.solar_wh), "sw-pv"],
+    ["Imported", fmtKWh(t.import_wh), (tariff ? `costs ${fmtMoney(t.import_cost, cur)} before export` : multi ? `${fmtKWh(t.import_wh / days)} / day` : `peak ${fmtW(t.import_peak_w)}`) + delta(t.import_wh, c?.import_wh), "sw-grid"],
+    ["Exported", fmtKWh(t.export_wh), (multi ? `${fmtKWh(t.export_wh / days)} / day` : "to the grid") + delta(t.export_wh, c?.export_wh), "sw-grid"],
     ["Self-sufficiency", fmtPct(t.self_sufficiency_pct), `self-consumption ${fmtPct(t.self_consumption_pct)}` + delta(t.self_sufficiency_pct, c?.self_sufficiency_pct, "pt"), ""],
   ];
-  if (tariff) tiles.push(["Savings", fmtMoney(t.savings, cur), `net bill ${fmtMoney(t.bill, cur)}` + delta(t.savings, c?.savings), ""]);
+  const bill = H.data.bill;
+  if (tariff && bill) tiles.push([bill.end < H.r.end ? "Bill so far" : "Bill", fmtMoney(bill.total_cost, cur), `saved ${fmtMoney(t.savings, cur)}` + delta(t.savings, c?.savings), ""]);
+  else if (tariff && !isNum(t.bill)) tiles.push(["Savings", fmtMoney(t.savings, cur), `before banking · <a href="#history" class="h-link" data-bill-view>see the bill</a>`, ""]);
+  else if (tariff) tiles.push(["Savings", fmtMoney(t.savings, cur), `net bill ${fmtMoney(t.bill, cur)}` + delta(t.savings, c?.savings), ""]);
   else tiles.push(["Savings", "—", `<a href="#settings" class="h-link" data-goto="tariff">Set your electricity rates</a>`, ""]);
   $("#h-kpis").innerHTML = tiles.map(([l, v, sub, sw]) => `<div class="kpi"><div class="k-lbl">${sw ? `<i class="sw ${sw}"></i>` : ""}${l}</div>
     <div class="k-val">${v}</div><div class="k-sub">${sub}</div></div>`).join("");
@@ -209,7 +249,7 @@ function slotsFor(data, group, r) {
   if (group === "day") {
     for (let d = parseISO(r.start); iso(d) <= r.end; d = addDays(d, 1)) {
       const k = iso(d);
-      slots.push({ key: k, label: H.period === "week" ? d.toLocaleDateString([], { weekday: "short", day: "numeric" }) : String(d.getDate()),
+      slots.push({ key: k, label: H.period === "week" ? d.toLocaleDateString([], { weekday: "short", day: "numeric" }) : H.period === "bill" ? `${d.getMonth() + 1}/${d.getDate()}` : String(d.getDate()),
         row: by[k] || null, partial: by[k]?.partial, title: dayLabel(k, { weekday: "short", month: "short", day: "numeric", year: "numeric" }) });
     }
   } else if (group === "month") {
@@ -235,10 +275,10 @@ function bucketTip(sl, cur, tariff) {
   if (d.filled_pct > 1) notes.push(`${Math.round(d.filled_pct)}% filled from meter counters`);
   return `<div class="tt">${esc(sl.title)}</div>` +
     ENERGY_SERIES.map((s) => tipRow(s.label, fmtKWh(d[s.key]), cssVar(s.color))).join("") +
-    tipRow("Grid export", fmtKWh(d.export_wh)) +
+    tipRow("Exported", fmtKWh(d.export_wh)) +
     (d.charge_wh || d.discharge_wh ? tipRow("Battery in / out", `${fmtKWh(d.charge_wh)} / ${fmtKWh(d.discharge_wh)}`) : "") +
     tipRow("Self-sufficiency", fmtPct(d.self_sufficiency_pct)) +
-    (tariff ? tipRow("Savings", fmtMoney(d.savings, cur)) + tipRow("Net bill", fmtMoney(d.bill, cur)) : "") +
+    (tariff ? tipRow("Savings", fmtMoney(d.savings, cur)) + (isNum(d.bill) ? tipRow("Net bill", fmtMoney(d.bill, cur)) : "") : "") +
     (isNum(d.specific_yield) ? tipRow("Yield", fmt(d.specific_yield, "kWh/kWp", 2)) : "") +
     tipRow("Peak solar", fmtW(d.pv_peak_w)) +
     (notes.length ? `<div class="tr muted"><span>${esc(notes.join(" · "))}</span></div>` : "") +
@@ -246,7 +286,8 @@ function bucketTip(sl, cur, tariff) {
 }
 
 function drill(sl) {
-  if (sl.key.length === 10) { H.period = "day"; H.anchor = parseISO(sl.key); }
+  if (sl.bill) { H.period = "bill"; H.anchor = parseISO(sl.key); }
+  else if (sl.key.length === 10) { H.period = "day"; H.anchor = parseISO(sl.key); }
   else if (sl.key.length === 7) { H.period = "month"; H.anchor = parseISO(sl.key + "-01"); }
   else { H.period = "year"; H.anchor = parseISO(sl.key + "-01-01"); }
   localStorage.setItem("hPeriod", H.period);
@@ -287,10 +328,20 @@ function renderMain() {
     b.disabled = (m.money && !main.tariff_configured) || (m.needsKwp && !main.kwp);
     b.title = b.disabled ? (m.money ? "Set your electricity rates in Settings → Site & tariff" : "Set the system size in Settings → Site & tariff") : "";
   });
+  // with bill dates the net bill exists per bill only: whole bills in the year views, none in the others
+  const perBill = main.bill_dates && main.buckets.every((b) => b.bill === null), bills = perBill ? H.data.bills : null;
+  const billBtn = $('#h-metric button[data-m="bill"]');
+  if (perBill && !bills) { billBtn.disabled = true; billBtn.title = "Costs are settled per bill: see the Bill, Year or Lifetime view"; if (H.metric === "bill") H.metric = "energy"; }
+  $$("#h-metric button").forEach((b) => b.classList.toggle("on", b.dataset.m === H.metric));
   const M = METRICS[H.metric];
   const unitName = { day: "Daily", month: "Monthly", year: "Yearly" }[main.group];
   $("#h-main-title").innerHTML = `${unitName} ${M.label.toLowerCase()} <span class="muted small">${M.money ? esc(cur) : M.unit}</span>`;
-  const slots = slotsFor(main, main.group, H.r);
+  let slots = slotsFor(main, main.group, H.r);
+  if (bills && H.metric === "bill") {
+    $("#h-main-title").innerHTML = `Net bill per bill <span class="muted small">${esc(cur)} · by start date</span>`;
+    slots = bills.buckets.map((b) => ({ key: b.key, bill: true, row: b, partial: b.partial, label: dayLabel(b.key, { month: "short", day: "numeric" }),
+      title: `${dayLabel(b.key, { month: "short", day: "numeric", year: "numeric" })} – ${dayLabel(b.closes, { month: "short", day: "numeric", year: "numeric" })}` }));
+  }
   if (M.series.length > 1) legend($("#h-legend"), M.series, hiddenBars, renderMain, "box");
   else $("#h-legend").innerHTML = "";
   barChart($("#h-chart"), slots, M.series, {
@@ -332,7 +383,7 @@ function renderCompare() {
   const meta = CUM[H.cumMetric];
   const curRows = cumulative(isDay ? H.data.series : H.data.days, H.r, H.cumMetric);
   const cmpRows = cumulative(isDay ? H.data.cmpSeries : H.data.cmp, H.cmpRange, H.cumMetric);
-  const thisName = { day: "This day", week: "This week", month: "This month", year: "This year" }[H.period];
+  const thisName = { day: "This day", week: "This week", month: "This month", bill: "This bill", year: "This year" }[H.period];
   const ser = [{ key: "cur", label: thisName, short: thisName.split(" ")[1], color: meta.color },
     { key: "cmp", label: compareName() + (cmpRows.length ? "" : " (no data)"), short: H.compare === "prev" && H.period !== "year" ? "previous" : "last yr", color: meta.color, dash: "6 4", opacity: 0.75 }];
   // merge onto one x axis
@@ -366,10 +417,26 @@ function renderCost(t, cur, tariff, main) {
       <button class="btn ghost" data-goto="tariff">Set up electricity rates</button>`;
     return;
   }
+  const saved = `<dt class="sum">Saved by solar${state.snap?.batteries?.length ? " + battery" : ""}</dt><dd class="sum">${fmtMoney(t.savings, cur)}</dd>`;
+  $("#h-cost-card").classList.toggle("wide", !!H.data.bill);
+  if (H.data.bill) {
+    const b = H.data.bill;
+    el.innerHTML = billTable(b) + billNotes(b) + coverageNote(b) + `<dl class="kv cost-kv"><dt>Without solar or battery<span>total used at your import rates</span></dt><dd>${fmtMoney(t.baseline_cost, cur)}</dd>${saved}</dl>` +
+      (main.bill_dates ? "" : `<p class="small">This is a calendar month. <a href="#settings" class="h-link" data-goto="billing">Enter your bill dates</a> to see your real bills.</p>`);
+    return;
+  }
+  if (!isNum(t.bill)) { // only part of a bill: energy and import cost, no net figure
+    el.innerHTML = `<dl class="kv cost-kv"><dt>Without solar or battery<span>total used at your import rates</span></dt><dd>${fmtMoney(t.baseline_cost, cur)}</dd>
+      <dt>Import cost<span>${fmtKWh(t.import_wh)}, before any export is counted</span></dt><dd>${fmtMoney(t.import_cost, cur)}</dd></dl>
+      <div class="tbl-scroll"><table class="tbl tou"><thead><tr><th>Time of use</th><th>Rate</th><th>Imported</th><th>Import cost</th><th>Exported</th></tr></thead><tbody>${
+        t.tou.map((p) => `<tr><td>${esc(p.name)}</td><td>${fmtRate(p.rate ?? p.export_rate, cur)}</td><td>${fmtKWh(p.import_wh)}</td><td>${fmtMoney(p.import_cost, cur)}</td><td>${fmtKWh(p.export_wh || 0)}</td></tr>`).join("")}</tbody></table></div>
+      <p class="muted small">Export is netted and banked once per bill, not per ${NOUN[H.period] || "period"}. <a href="#history" class="h-link" data-bill-view>Open the bill</a> for what you pay.</p>`;
+    return;
+  }
   const match = main.export_mode === "net_metering" && main.tou_match;
-  const mode = { net_metering: (match ? "Net metering, 1:1 kWh per rate period (export only cancels import in the same period)" : "Net metering (exports credited at retail)") + (main.netting === "bank" ? ", excess kWh banked for later months" : ""), net_billing: "Net billing (exports at the export rate)", none: "No credit for exports" }[main.export_mode];
+  const mode = { net_metering: (match ? "Net metering, 1:1 kWh per rate period (export only cancels import in the same period)" : "Net metering (exports credited at retail)") + (main.netting === "bank" ? `, excess kWh banked for later ${main.bill_dates ? "bills" : "months"}` : ""), net_billing: "Net billing (exports at the export rate)", none: "No credit for exports" }[main.export_mode];
   const lines = [
-    ["Without solar or battery", fmtMoney(t.baseline_cost, cur), "home use at your import rates"],
+    ["Without solar or battery", fmtMoney(t.baseline_cost, cur), "total used at your import rates"],
     ["Grid import", fmtMoney(t.import_cost, cur), fmtKWh(t.import_wh)],
     ["Export credit", fmtMoney(-t.export_credit, cur), fmtKWh(t.export_wh)],
   ];
@@ -384,7 +451,7 @@ function renderCost(t, cur, tariff, main) {
     lines.push(["kWh bank now", b.length ? fmtKWh(b.reduce((s, [, v]) => s + v, 0)) : "empty",
       b.length && match ? b.map(([k, v]) => `${k} ${fmtKWh(v)}`).join(" · ") : "carried into the next billing month"]);
   }
-  if (t.fixed_cost) lines.push(["Fixed charges", fmtMoney(t.fixed_cost, cur), `${t.days} day${t.days > 1 ? "s" : ""}`]);
+  if (t.fixed_cost) lines.push(["Fixed charges", fmtMoney(t.fixed_cost, cur), `${t.fixed_days} day${t.fixed_days > 1 ? "s" : ""}`]);
   el.innerHTML = `<dl class="kv cost-kv">${lines.map(([k, v, n]) => `<dt>${k}<span>${esc(n)}</span></dt><dd>${v}</dd>`).join("")}
       <dt class="sum">Net bill</dt><dd class="sum">${fmtMoney(t.bill, cur)}</dd>
       <dt class="sum">Saved by solar${state.snap?.batteries?.length ? " + battery" : ""}</dt><dd class="sum">${fmtMoney(t.savings, cur)}</dd></dl>
@@ -471,7 +538,7 @@ function renderTable() {
     first = { day: "Day", month: "Month", year: "Year" }[main.group];
   }
   const label = (k) => (k.length === 10 ? dayLabel(k, { weekday: "short", month: "short", day: "numeric" }) : k.length === 7 ? monthLabel(k, { month: "long", year: "numeric" }) : k);
-  $("#h-table").innerHTML = `<table class="tbl"><thead><tr><th>${first}</th><th>Solar</th><th>Home</th><th>Import</th><th>Export</th>
+  $("#h-table").innerHTML = `<table class="tbl"><thead><tr><th>${first}</th><th>Produced</th><th>Total used</th><th>Imported</th><th>Exported</th>
     <th>Batt in</th><th>Batt out</th>${H.period !== "day" ? "<th>Self-suff.</th>" : ""}${tariff && H.period !== "day" ? "<th>Savings</th><th>Net bill</th>" : ""}<th>Peak PV</th></tr></thead><tbody>` +
     rows.map((d) => `<tr><td>${esc(label(d.key))}${d.partial ? ' <span class="muted">(so far)</span>' : ""}</td>
       <td>${fmtKWh(d.solar_wh, 2)}</td><td>${fmtKWh(d.home_wh, 2)}</td><td>${fmtKWh(d.import_wh, 2)}</td><td>${fmtKWh(d.export_wh, 2)}</td>
@@ -500,13 +567,18 @@ $("#h-export").onclick = () => {
   const r = range(H.period, H.anchor), res = $("#h-res").value;
   location.href = `/api/export.csv?start=${r.start}&end=${r.end}&res=${res}`;
 };
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("[data-bill-view]")) return;
+  e.preventDefault();
+  H.anchor = new Date(Math.min(parseISO(H.r.end), new Date().setHours(12, 0, 0, 0)));
+  H.period = "bill"; localStorage.setItem("hPeriod", "bill"); loadHistoryTab();
+});
 document.addEventListener("keydown", (e) => {
   if (!$("#page-history").classList.contains("active") || e.target.closest("input, select, textarea")) return;
   if (e.key === "ArrowLeft" && !$("#h-prev").disabled) $("#h-prev").click();
   if (e.key === "ArrowRight" && !$("#h-next").disabled) $("#h-next").click();
 });
 // ------------------------------------------------------------------ bill check
-const fmtK = (v) => `${(+v).toLocaleString([], { minimumFractionDigits: 1, maximumFractionDigits: 1 })} kWh`;
 function initBill() {
   const y = new Date(); y.setDate(y.getDate() - 1);
   const m = new Date(y); m.setMonth(m.getMonth() - 1); m.setDate(m.getDate() + 1);
@@ -527,20 +599,8 @@ async function loadBill() {
     return;
   }
   if (!b.rows.length) { el.innerHTML = `<p class="muted">No data was logged between these dates.</p>`; return; }
-  const bankCol = b.bank && b.rows.some((r) => r.bank_used_kwh > 0);
-  const net = (r) => (r.net_kwh < 0 && b.per_period ? `${fmtK(r.net_kwh)} <span class="muted small">(${fmtK(r.banked_kwh)} ${b.bank ? "banked" : "unmatched"})</span>` : fmtK(r.net_kwh));
-  const cols = 5 + (bankCol ? 1 : 0);
-  el.innerHTML = `<table class="tbl bill"><thead><tr><th>TOU period</th><th>kWh imported</th><th>kWh exported</th><th>Net kWh</th>
-      ${bankCol ? "<th>From bank</th>" : ""}<th>Rate</th><th>Cost</th></tr></thead><tbody>
-    ${b.rows.map((r) => `<tr><td>${esc(r.name)}</td><td>${fmtK(r.import_kwh)}</td><td>${fmtK(r.export_kwh)}</td><td>${net(r)}</td>
-      ${bankCol ? `<td>${r.bank_used_kwh ? "−" + fmtK(r.bank_used_kwh) : "—"}</td>` : ""}<td>${cur}${(+r.rate).toFixed(5)}</td><td>${fmtMoney(r.cost, cur)}</td></tr>`).join("")}
-    ${b.fixed_cost ? `<tr class="fixed"><td colspan="${cols}">Service charge (${b.days} day${b.days > 1 ? "s" : ""})</td><td>${fmtMoney(b.fixed_cost, cur)}</td></tr>` : ""}
-    <tr class="sum"><td>Total</td><td colspan="${cols - 1}"></td><td>${fmtMoney(b.total_cost, cur)}</td></tr></tbody></table>
-    <p class="muted small">${b.days} day${b.days > 1 ? "s" : ""}, treated as one bill.
-      ${b.per_period ? "Net kWh = imported − exported in the same TOU period; only a positive net is charged." : "Cost = import cost − export credit for each period."}
-      ${b.bank ? `Bank after this bill: ${Object.keys(b.bank_out_kwh).length ? Object.entries(b.bank_out_kwh).map(([k, v]) => `${esc(k)} ${fmtK(v)}`).join(" · ") : "empty"}.` : ""}
-      Rate is the average over the dates when it changed mid-bill. Taxes and city fees are not included.
-      ${b.coverage_pct < 99 ? `<b class="bad">Only ${fmtPct(b.coverage_pct, 1)} of this time was logged (${b.days_with_data} of ${b.days} days have data), so these totals will be lower than your bill.</b>` : ""}</p>`;
+  el.innerHTML = billTable(b) + billNotes(b) + coverageNote(b) +
+    `<p class="muted small">${b.days} day${b.days > 1 ? "s" : ""}, treated as one bill.</p>`;
 }
 initBill();
 $("#h-bill-form").onsubmit = (e) => { e.preventDefault(); loadBill(); };

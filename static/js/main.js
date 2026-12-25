@@ -3,6 +3,7 @@ import { loadCurrent } from "./current.js";
 import { loadGarage } from "./garage.js";
 import { loadHistoryTab, redrawHistory } from "./history.js";
 import { loadHistory, pollData, redrawCharts } from "./live.js";
+import { loadOverview, redrawOverview } from "./overview.js";
 import "./raw.js";
 import { loadSettings, loadSettingsTab } from "./settings.js";
 import { $, $$, state } from "./util.js";
@@ -11,7 +12,7 @@ import { $, $$, state } from "./util.js";
 function applyTheme(t) {
   document.documentElement.dataset.theme = t;
   localStorage.setItem("theme", t);
-  redrawCharts(); redrawHistory();
+  redrawCharts(); redrawHistory(); redrawOverview();
 }
 $("#theme-btn").onclick = () => applyTheme(document.documentElement.dataset.theme === "light" ? "dark" : "light");
 
@@ -27,7 +28,7 @@ function showTab(name, anchor) {
   const tab = b.dataset.tab;
   if (tab === "settings") loadSettingsTab();
   if (tab === "current") loadCurrent();
-  if (tab === "overview") redrawCharts();
+  if (tab === "overview") { redrawCharts(); loadOverview(); }
   if (tab === "history") loadHistoryTab();
   if (tab === "garage") loadGarage(true);
   history.replaceState(null, "", "#" + tab);
@@ -55,6 +56,7 @@ pollData().then(() => {
 });
 setInterval(pollData, 2000);
 setInterval(loadHistory, 60000);
+setInterval(() => { if (!document.hidden) loadOverview(); }, 300000);
 setInterval(() => { if ($("#page-garage").classList.contains("active") && !document.hidden) loadGarage(); }, 5000);
 setInterval(() => {  // keep an open history view current
   if ($("#page-history").classList.contains("active") && !document.hidden) loadHistoryTab();

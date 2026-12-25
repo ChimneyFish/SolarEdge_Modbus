@@ -81,17 +81,19 @@ function render(s) {
 function renderToday(s) {
   const t = s.today || {}, hasBatt = s.batteries?.length > 0, cur = s.tariff?.currency || "$";
   const items = [
-    ["Solar", fmtWh(t.solar_wh)], ["Home use", fmtWh(t.home_wh)],
-    ["Grid import", fmtWh(t.import_wh)], ["Grid export", fmtWh(t.export_wh)],
+    ["Total used", fmtWh(t.home_wh)], ["Produced", fmtWh(t.solar_wh)],
+    ["Imported", fmtWh(t.import_wh)], ["Exported", fmtWh(t.export_wh)],
   ];
   const be = s.battery_estimated ? " (est.)" : "";
   if (hasBatt) items.push(["Battery in" + be, fmtWh(t.charge_wh)], ["Battery out" + be, fmtWh(t.discharge_wh)]);
   items.push(["Self-consumption", fmt(t.self_consumption_pct, "%", 0)], ["Self-sufficiency", fmt(t.self_sufficiency_pct, "%", 0)]);
-  if (s.tariff) items.push(["Saved today", fmtMoney(t.savings, cur)], ["Energy bill today", fmtMoney(isNum(t.bill) ? t.bill - (t.fixed_cost || 0) : null, cur)]);
+  if (s.tariff) items.push(["Saved today", fmtMoney(t.savings, cur)], isNum(t.bill) ? ["Energy bill today", fmtMoney(t.bill - (t.fixed_cost || 0), cur)] : ["Import cost today", fmtMoney(t.import_cost, cur)]);
   const since = t.since && new Date(t.since * 1000);
   const partial = since && (since.getHours() * 60 + since.getMinutes() > 5);
   $("#today-since").textContent = partial ? `since ${since.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} (first reading today)` : "";
   $("#today").innerHTML = items.map(([l, v]) => `<div><div class="t-val">${v}</div><div class="t-lbl">${l}</div></div>`).join("");
+  $("#today-tou").innerHTML = t.tou?.length > 1 || t.tou?.some((p) => p.export_wh) ? `<table class="tbl"><thead><tr><th>Time of use today</th><th>Imported</th><th>Exported</th></tr></thead><tbody>${
+    t.tou.map((p) => `<tr><td>${esc(p.name)}</td><td>${fmtWh(p.import_wh)}</td><td>${fmtWh(p.export_wh || 0)}</td></tr>`).join("")}</tbody></table>` : "";
 }
 
 // ------------------------------------------------------------------ power flow

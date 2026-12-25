@@ -55,6 +55,7 @@ export async function postJSON(url, body) {
   try {
     const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json", "X-Write-Token": tok },
       body: JSON.stringify(body ?? {}) });
+    if (r.status === 401) return { ok: false, error: "the write token is wrong or missing. Enter it in the “Write token” box under Settings → Inverter controls, then save again." };
     const txt = await r.text();
     try { return JSON.parse(txt); } catch { return { ok: false, error: txt.replace(/<[^>]+>/g, " ").trim().slice(0, 200) }; }
   } catch (e) { return { ok: false, error: String(e) }; }

@@ -17,6 +17,7 @@ from flask import Flask, Response, abort, jsonify, request, send_file, send_from
 
 from .analytics import Analytics, downsample
 from .config import Config
+from .cycles import BillCycles
 from .energy import METER_ROLES
 from .modbus import ModbusError, SolarEdge
 from .poller import LIVE_FIELDS, NO_TARGET, Poller
@@ -125,6 +126,33 @@ def create_app(poller: Poller, analytics: Analytics, config: Config, read_only: 
             abort(400, "range too long (max 400 days)")
         return jsonify(analytics.bill(start, end))
 
+    @app.get("/api/bills")
+    def bills():
+        """Every bill with a day in start..end (default: all history), whole, with its TOU rows and bank."""
+        today = dt.date.today().isoformat()
+        start = _date_arg("start", store.first_day() or today)
+        end = _date_arg("end", today)
+        if start > end:
+            abort(400, "start is after end")
+        return jsonify(analytics.bills(start, end))
+
+    @app.get("/api/production")
+    def production():
+        """Solar per day for the last N days: this system beside the garage. For the graph only, never the bill."""
+        try:
+            n = max(1, min(int(request.args.get("days", 30)), 366))
+        except ValueError:
+            abort(400, "days must be a number")
+        today = dt.date.today()
+        days = [(today - dt.timedelta(days=i)).isoformat() for i in reversed(range(n))]
+        garage_days = {d["day"]: d["pv_wh"] for d in store.garage_days(days[0], days[-1])}
+        out = []
+        for d in days:
+            a = analytics.day(d)
+            known = a and a["nosolar_secs"] < (a["secs"] + a["fill_secs"]) / 2  # else only the grid side was recorded
+            out.append({"day": d, "solaredge_wh": round(a["solar_wh"], 1) if known else None, "garage_wh": garage_days.get(d)})
+        return jsonify({"days": out, "garage": bool(garage_days)})
+
     @app.get("/api/series")
     def series():
         """Time series from the 5-minute rollups: ?day=YYYY-MM-DD, or ?start=&end= (epoch seconds)."""
@@ -162,27 +190,46 @@ def create_app(poller: Poller, analytics: Analytics, config: Config, read_only: 
                     "ac_voltage", "dc_voltage", "temp", "grid_voltage", "grid_freq", "grid_pf"]
             w.writerow(["time"] + [k.replace("_wh", "_kwh") for k in ENERGY_FIELDS]
                        + [f"import_cost_{cur}", f"export_credit_{cur}"] + [f"avg_{k}" for k in vals]
-                       + ["pv_max_w", "load_max_w", "filled_secs"])
+                       + ["pv_max_w", "load_max_w", "filled_secs", "total_used_kwh", "produced_kwh", "tou_period"])
             for r in store.rows(t0, t1):
-                irate, _, erate, _ = analytics.tariff.at(r["t"] + BUCKET / 2)
+                irate, period, erate, _ = analytics.tariff.at(r["t"] + BUCKET / 2)
                 w.writerow([dt.datetime.fromtimestamp(r["t"]).isoformat(timespec="minutes")]
                            + [kwh(r[k]) for k in ENERGY_FIELDS]
                            + [money((r["import_wh"] or 0) / 1000 * irate), money((r["export_wh"] or 0) / 1000 * erate)]
-                           + [num(r[k]) for k in vals] + [num(r["pv_max"]), num(r["load_max"]), num(r["fill_secs"], 0)])
-        elif res in ("day", "month", "year"):
-            d = analytics.energy(start, end, res)
+                           + [num(r[k]) for k in vals] + [num(r["pv_max"]), num(r["load_max"]), num(r["fill_secs"], 0),
+                              kwh(r["home_wh"]), kwh(r["solar_wh"]), period])
+        elif res in ("day", "month", "year", "bill"):
+            d = analytics.bills(start, end) if res == "bill" else analytics.energy(start, end, res)
+            names = [n for n in analytics.tariff.period_names()
+                     if any(p["name"] == n for b in d["buckets"] for p in b.get("tou", []))]
+            tou_cols = [f"{k}_{n}_kwh" for n in names for k in ("import", "export")]
+            bill_cols = [f"{k}_{n}_kwh" for n in names for k in ("bank_used", "billed", "banked", "bank_after")] \
+                if res == "bill" and d["per_period"] else []
+
+            def extra(b):
+                tou = {p["name"]: p for p in b.get("tou", [])}
+                out = [kwh(b["home_wh"]), kwh(b["solar_wh"])]
+                out += [kwh(tou.get(n, {}).get(f"{k}_wh", 0.0)) for n in names for k in ("import", "export")]
+                if bill_cols:
+                    rows = {r["name"]: r for r in b["rows"]}
+                    for n in names:
+                        out += [rows.get(n, {}).get(f"{k}_kwh", 0.0) for k in ("bank_used", "billed", "banked")]
+                        out.append(b["bank_out_kwh"].get(n, 0.0))
+                return out + ([b["closes"], b["end"]] if res == "bill" else [])
+
             w.writerow([res] + [k.replace("_wh", "_kwh") for k in ENERGY_FIELDS]
                        + [f"import_cost_{cur}", f"export_credit_{cur}", f"bill_{cur}", f"savings_{cur}",
                           "self_sufficiency_pct", "self_consumption_pct", "specific_yield_kwh_per_kwp",
-                          "pv_peak_w", "coverage_pct", "filled_pct"])
+                          "pv_peak_w", "coverage_pct", "filled_pct", "total_used_kwh", "produced_kwh"]
+                       + tou_cols + bill_cols + (["bill_end", "data_through"] if res == "bill" else []))
             for b in d["buckets"]:
                 w.writerow([b["key"]] + [kwh(b[k]) for k in ENERGY_FIELDS]
                            + [money(b["import_cost"]), money(b["export_credit"] - b["surplus_adjustment"]),
                               money(b["bill"]), money(b["savings"]), b["self_sufficiency_pct"],
                               b["self_consumption_pct"], b["specific_yield"], num(b.get("pv_peak_w"), 0),
-                              b["coverage_pct"], b["filled_pct"]])
+                              b["coverage_pct"], b["filled_pct"]] + extra(b))
         else:
-            abort(400, "res must be 5m, day, month or year")
+            abort(400, "res must be 5m, day, month, year or bill")
         name = f"solar-{res}-{start}_to_{end}.csv"
         return Response(buf.getvalue(), mimetype="text/csv",
                         headers={"Content-Disposition": f'attachment; filename="{name}"'})
@@ -206,7 +253,8 @@ def create_app(poller: Poller, analytics: Analytics, config: Config, read_only: 
     def site_get():
         t = analytics.tariff
         return jsonify({"system_kwp": analytics.kwp, "tariff": t.cfg, "configured": t.configured,
-                        "now": t.describe_now(), "token_required": bool(write_token), "presets": PRESETS})
+                        "now": t.describe_now(), "token_required": bool(write_token), "presets": PRESETS,
+                        "unpriced": t.unpriced()})
 
     @app.post("/api/site")
     def site_set():
@@ -233,6 +281,41 @@ def create_app(poller: Poller, analytics: Analytics, config: Config, read_only: 
         analytics.kwp, analytics.tariff = kwp, tariff
         log.warning("SITE settings changed: %s kWp, tariff %s (from %s)", kwp, tariff.rev, request.remote_addr)
         return jsonify({"ok": True, "now": tariff.describe_now(), "configured": tariff.configured})
+
+    # ---- bill dates and the kWh bank printed on a bill
+    def billing_json(cycles: BillCycles) -> dict:
+        today = dt.date.today()
+        first = min(dt.date.fromisoformat(store.first_day() or today.isoformat()), today)
+        upcoming = cycles.bill_of(today)[1] + dt.timedelta(days=1)
+        return {"billing": cycles.cfg, "bills": cycles.describe(first, upcoming) if cycles.configured else [],
+                "periods": analytics.tariff.period_names(), "tou_match": analytics.tariff.cfg["export"]["tou_match"],
+                "bank": analytics.tariff.cfg["export"]["netting"] == "bank"}
+
+    @app.get("/api/billing")
+    def billing_get():
+        """Bill dates. With ?start=&months= it previews those instead of the saved ones."""
+        cycles = analytics.cycles
+        if request.args.get("start"):
+            try:
+                cycles = BillCycles({"start": _date_arg("start"), "months": int(request.args.get("months", 2))})
+            except ValueError as e:
+                abort(400, str(e))
+        return jsonify(billing_json(cycles))
+
+    @app.post("/api/billing")
+    def billing_set():
+        require_token()
+        try:
+            cycles = BillCycles(_json_body())
+        except ValueError as e:
+            return write_error(str(e))
+        try:
+            config.update(billing=cycles.cfg)
+        except OSError as e:
+            return write_error(f"could not write {config.path}: {e}", 500)
+        analytics.cycles = cycles
+        log.warning("BILL dates changed: %s (from %s)", cycles.cfg, request.remote_addr)
+        return jsonify({"ok": True, **billing_json(cycles)})
 
     # ---- history import from the SolarEdge monitoring portal
     @app.post("/api/import/portal")
@@ -333,6 +416,7 @@ def create_app(poller: Poller, analytics: Analytics, config: Config, read_only: 
     def apply_settings(cfg: dict) -> list[str]:
         """Apply the settings saved in a backup, the same way the Settings tab would. Returns what changed."""
         done, values = [], {}
+        cycles = BillCycles(cfg.get("billing"))  # ValueError -> caller, before anything is changed
         if "tariff" in cfg or "system_kwp" in cfg:
             tariff = Tariff(cfg.get("tariff"))  # ValueError -> caller
             kwp = cfg.get("system_kwp")
@@ -340,6 +424,10 @@ def create_app(poller: Poller, analytics: Analytics, config: Config, read_only: 
             values.update(system_kwp=kwp, tariff=tariff.cfg)
             analytics.kwp, analytics.tariff = kwp, tariff
             done.append("rates and system size")
+        if cycles.configured:
+            values.update(billing=cycles.cfg)
+            analytics.cycles = cycles
+            done.append("bill dates")
         roles = cfg.get("meter_roles")
         if isinstance(roles, dict) and all(r in METER_ROLES for r in roles.values()):
             values.update(meter_roles={str(k): v for k, v in roles.items()},

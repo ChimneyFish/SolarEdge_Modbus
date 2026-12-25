@@ -183,10 +183,42 @@ class Tariff:
         lt = time.localtime(t)
         return self._table(lt.tm_mon, lt.tm_wday)[(lt.tm_hour * 60 + lt.tm_min) // SLOT]
 
+    def period_names(self) -> list[str]:
+        """Import rate periods that occur at some hour of the year, dearest first."""
+        rates: dict = {}
+        for month in range(1, 13):
+            for wd in range(7):
+                for rate, name, _, _ in self._table(month, wd):
+                    rates[name] = max(rates.get(name, 0.0), rate)
+        return sorted(rates, key=lambda n: (-rates[n], n))
+
     def describe_now(self, t: float | None = None) -> dict:
         irate, iname, erate, ename = self.at(t or time.time())
         return {"import_rate": irate, "import_period": iname, "export_rate": erate, "export_period": ename,
                 "tou": bool(self.cfg["import"]["periods"]), "currency": self.currency}
+
+    def unpriced(self) -> list[dict]:
+        """Hours no rate period covers while the base rate is 0: they would be billed at nothing.
+
+        [{"day": 0 = Monday, "start": "HH:MM", "end": "HH:MM", "months": [..]}]. A period entered with a
+        rate of 0 (free nights) is deliberate and not listed."""
+        imp = self.cfg["import"]
+        if not imp["periods"] or imp["rate"]:
+            return []
+        gaps: dict = {}
+        for month in range(1, 13):
+            for wd in range(7):
+                start = None
+                for minute in range(0, 1441, SLOT):
+                    bare = minute < 1440 and not any(_match(p, month, wd, minute) for p in imp["periods"])
+                    if bare and start is None:
+                        start = minute
+                    elif not bare and start is not None:
+                        gaps.setdefault((wd, start, minute), []).append(month)
+                        start = None
+        hm = lambda m: f"{m // 60:02d}:{m % 60:02d}"  # noqa: E731
+        return [{"day": wd, "start": hm(a), "end": hm(b), "months": months}
+                for (wd, a, b), months in sorted(gaps.items())]
 
     @staticmethod
     def _excess(import_wh: float, export_wh: float, export_credit: float, surplus_rate: float) -> float:
