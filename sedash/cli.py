@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .analytics import Analytics
 from .config import Config
+from .cycles import BillCycles
 from .energy import BatteryEstimator, FlowConfig
 from .modbus import SolarEdge
 from .poller import Poller
@@ -96,7 +97,12 @@ def main(argv=None):
     except ValueError as e:
         log.warning("tariff in %s ignored: %s", config.path, e)
         tariff = Tariff()
-    analytics = Analytics(store, tariff, config.get("system_kwp"))
+    try:
+        cycles = BillCycles(config.get("billing"))
+    except ValueError as e:
+        log.warning("bill dates in %s ignored: %s", config.path, e)
+        cycles = BillCycles()
+    analytics = Analytics(store, tariff, config.get("system_kwp"), cycles)
 
     def save_capacity(wh):
         try:

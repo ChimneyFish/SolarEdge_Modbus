@@ -74,8 +74,22 @@
         <div class="chart-head"><h2>Today <span id="today-since" class="muted small"></span></h2>
           <a href="#history" class="btn-link" data-goto-tab="history">History →</a></div>
         <div class="today-grid" id="today"></div>
+        <div id="today-tou"></div>
       </div>
     </div>
+  </div>
+
+  <div class="card hidden" id="ov-bill-card">
+    <div class="chart-head"><h2 id="ov-bill-title">This bill so far</h2></div>
+    <div id="ov-bill"></div>
+  </div>
+
+  <div class="card hidden" id="prod-card">
+    <div class="chart-head"><h2>Solar from both systems <span class="muted small">kWh per day · last 30 days</span></h2>
+      <span class="muted small">For information only: not used in the bill</span></div>
+    <div class="legend" id="prod-legend"></div>
+    <div class="chart" id="prod-chart"></div>
+    <p class="small" id="prod-total"></p>
   </div>
 
   <div class="card">
@@ -101,6 +115,7 @@
   <div class="h-bar">
     <div class="seg" id="h-period" role="tablist" aria-label="Period">
       <button data-p="day">Day</button><button data-p="week">Week</button><button data-p="month">Month</button>
+      <button data-p="bill">Bill</button>
       <button data-p="year">Year</button><button data-p="lifetime">Lifetime</button>
     </div>
     <div class="h-nav">
@@ -115,7 +130,7 @@
         <option value="">No comparison</option><option value="prev">vs previous period</option><option value="year">vs last year</option>
       </select>
       <select id="h-res" aria-label="Export resolution" title="CSV resolution">
-        <option value="5m">5-minute</option><option value="day">Daily</option><option value="month">Monthly</option><option value="year">Yearly</option>
+        <option value="5m">5-minute</option><option value="day">Daily</option><option value="month">Monthly</option><option value="year">Yearly</option><option value="bill">Per bill</option>
       </select>
       <button class="btn ghost sm" id="h-export">Export CSV</button>
       <button class="btn sm" id="h-bill-go" title="Totals per TOU period for your own billing dates">Bill check (custom dates)</button>
@@ -123,6 +138,7 @@
   </div>
 
   <div id="h-body">
+    <div id="h-warn"></div>
     <div class="kpis h-kpis" id="h-kpis"></div>
     <div class="card muted hidden" id="h-empty"></div>
 
@@ -146,7 +162,7 @@
       <div class="chart-head">
         <h2 id="h-cmp-title">Comparison</h2>
         <div class="seg" id="h-cum">
-          <button data-k="solar_wh">Solar</button><button data-k="home_wh">Home</button>
+          <button data-k="solar_wh">Produced</button><button data-k="home_wh">Total used</button>
           <button data-k="import_wh">Import</button><button data-k="export_wh">Export</button><button data-k="savings">Savings</button>
         </div>
       </div>
@@ -155,7 +171,7 @@
     </div>
 
     <div class="cols h-needs-data">
-      <div class="card"><h2>Cost &amp; savings</h2><div id="h-cost"></div></div>
+      <div class="card" id="h-cost-card"><h2>Cost &amp; savings</h2><div id="h-cost"></div></div>
       <div class="card"><h2>Performance</h2><div id="h-perf"></div></div>
     </div>
 
@@ -305,6 +321,7 @@
     </div>
 
     <h3 class="site-h">What you pay for grid electricity</h3>
+    <div id="s-unpriced"></div>
     <div class="seg" id="s-imp-type"><button data-v="flat">Flat rate</button><button data-v="tou">Time of use</button></div>
     <div class="site-row">
       <label><span id="s-imp-rate-lbl">Rate</span><span class="num"><span class="pre s-cur">$</span><input id="s-imp-rate" type="number" step="0.001" min="0" placeholder="0.30"><span>/ kWh</span></span></label>
@@ -320,11 +337,11 @@
     <p class="muted small" id="s-exp-help"></p>
     <div id="s-nem" class="site-row hidden">
       <label>Net surplus rate (optional)<span class="num"><span class="pre s-cur">$</span><input id="s-surplus" type="number" step="0.001" min="0" placeholder="none"><span>/ kWh</span></span></label>
-      <label>Netting period<select id="s-netting"><option value="monthly">Monthly billing</option><option value="annual">Annual true-up</option><option value="bank">Monthly billing, bank excess kWh</option></select></label>
+      <label>Netting period<select id="s-netting"><option value="monthly">Each bill</option><option value="annual">Annual true-up</option><option value="bank">Each bill, bank excess kWh</option></select></label>
     </div>
     <div id="s-nem-match" class="hidden">
       <label class="check"><input type="checkbox" id="s-tou-match"> 1:1 kWh netting per rate period</label>
-      <p class="muted small" style="margin-top:4px">Each kWh exported cancels one kWh imported <b>in the same rate period only</b>: Peak export offsets Peak import, Off-peak offsets Off-peak, Base offsets Base. Export beyond that period's import over the netting period cannot offset other periods; it earns the net surplus rate above, or nothing if that is empty. With <b>bank excess kWh</b>, that leftover export is banked for the same rate period and offsets its import in later months instead (banked Peak kWh never pay for Base).</p>
+      <p class="muted small" style="margin-top:4px">Each kWh exported cancels one kWh imported <b>in the same rate period only</b>: Peak export offsets Peak import, Off-peak offsets Off-peak, Base offsets Base. Export beyond that period's import over the netting period cannot offset other periods; it earns the net surplus rate above, or nothing if that is empty. With <b>bank excess kWh</b>, that leftover export is banked for the same rate period and offsets its import in later bills instead (banked Peak kWh never pay for Base).</p>
     </div>
     <div id="s-nb" class="hidden">
       <div class="seg" id="s-exp-type"><button data-v="flat">Flat export rate</button><button data-v="tou">Time of use</button></div>
@@ -364,6 +381,28 @@
       <button type="button" class="btn ghost sm" id="bk-restore" disabled>Restore</button>
     </div>
     <div class="muted small" id="bk-status"></div>
+  </div>
+
+  <div class="card site-card" id="billing-card">
+    <span id="billing" class="anchor"></span>
+    <h2>Bill dates</h2>
+    <p class="muted small" style="margin-top:0">Exported kWh are banked at the end of each bill, so the bank is only right when these dates match your
+      real bills. Enter the start date of any bill; the others are filled in. A bill's last day is the day before the next one starts.</p>
+    <div class="site-row">
+      <label>A bill started on<input type="date" id="bl-start"></label>
+      <label>Each bill covers<select id="bl-months"><option value="1">1 month</option><option value="2">2 months</option><option value="3">3 months</option></select></label>
+    </div>
+    <div id="bl-more" class="hidden">
+      <p class="muted small">If a printed bill starts a few days earlier or later, change its date here. The bills after it keep their usual date.</p>
+      <div id="bl-list" class="daily-tbl"></div>
+      <div id="bl-bank">
+        <h3 class="site-h">Banked kWh on your bill (optional)</h3>
+        <p class="muted small">If your bill shows kWh already banked, enter them for the bill that starts with that balance.</p>
+        <div class="site-row"><label>At the start of the bill of<select id="bl-op-date"></select></label></div>
+        <div class="site-row" id="bl-op-kwh"></div>
+      </div>
+    </div>
+    <div class="row-end"><span class="muted small" id="bl-status"></span><button class="btn" id="bl-save">Save bill dates</button></div>
   </div>
 
   <div class="ctl-header">

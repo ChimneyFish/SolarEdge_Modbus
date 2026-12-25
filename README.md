@@ -222,18 +222,19 @@ Many SolarEdge inverters expose only the battery's **state of charge** over Modb
 
 | Control | What it does |
 |---|---|
-| **Day / Week / Month / Year / Lifetime** | The period to show. Weeks run Monday–Sunday. |
+| **Day / Week / Month / Bill / Year / Lifetime** | The period to show. Weeks run Monday–Sunday. **Bill** follows your own bill dates (see *Bill dates* below). |
 | **‹ date ›** | Step to the previous / next period (or press ← / →). Click the date to pick any day. **Today** jumps back. |
 | **Comparison** | *vs previous period* or *vs same period last year*. Adds % changes to the tiles and a cumulative chart (solar, home, import, export or savings) of both periods. |
-| **Export CSV** | Downloads the period at 5-minute, daily, monthly or yearly resolution: energy in kWh, costs, averages. |
+| **Export CSV** | Downloads the period at 5-minute, daily, monthly, yearly or per-bill resolution: total used, produced, imported and exported kWh, import and export per time-of-use period, costs and averages. The per-bill file adds billed and banked kWh and the bank after each bill. |
 
 What each view shows:
 
-- **Tiles:** solar, home use, grid import (and export), self-sufficiency (and self-consumption), savings (and net bill).
+- **Tiles:** total used (self-generated + imported), produced, imported, exported, self-sufficiency (and self-consumption), and savings or the bill.
+- **Bill:** one utility bill, with imported, exported, billed and banked kWh per time-of-use period, the service charge and the total. The Overview shows the same table for the bill that is running now.
 - **Day:** the power curve (5-minute averages) and the battery's state of energy with its min–max band.
-- **Week / Month:** one bar per day. **Year:** one bar per month, plus a calendar heatmap of daily solar production. **Lifetime:** monthly bars (yearly after three years). Switch the bars between **Energy**, **Savings**, **Net bill** and **Yield**. Click a bar or heatmap cell to open that day or month.
+- **Week / Month:** one bar per day. **Year:** one bar per month, plus a calendar heatmap of daily solar production. **Lifetime:** monthly bars (yearly after three years). Switch the bars between **Energy**, **Savings**, **Net bill** and **Yield**. With bill dates set, Net bill shows one bar per bill in the Year and Lifetime views and is off in the others. Click a bar or heatmap cell to open that day or month.
 - **Import older history:** in *Settings → Site & electricity rates*, upload CSV exports from the SolarEdge monitoring site (*Analysis* → export, at 5-minute, 15-minute or hourly resolution). The dashboard recognises the grid meter, production meter, inverter and battery, and you can change the guess before importing. Devices can come in separate files and be uploaded at different times. 5-minute slots the dashboard logged itself are never overwritten, and uploading a file twice changes nothing. Daily exports are refused because they can't be split into TOU periods. Until the battery is imported, solar for those dates includes what the battery gave back. House use, import, export and the bill check don't need the battery.
-- **Bill check:** pick the From/To dates on your utility bill and press Calculate. For each TOU period you get kWh imported, kWh exported, net kWh (import − export in that period only) and its cost. You also get the prorated service charge and the total cost, to compare with the bill. The range is treated as one bill, and kWh banked before it are used first. Taxes and fees are not included.
+- **Bill check:** pick the From/To dates on your utility bill and press Calculate. For each TOU period you get kWh imported, kWh exported, net kWh (import − export in that period only) and its cost. You also get the prorated service charge and the total cost, to compare with the bill. The range is treated as one bill, and kWh banked before it are used first. With bill dates set it starts on your last closed bill. Taxes and fees are not included.
 - **Cost & savings:** what the house would have paid without solar, the import cost, the export credit, any net-surplus true-up, fixed charges, the net bill, and a per-rate-period breakdown for time-of-use plans.
 - **Performance:** specific yield (kWh per kWp), capacity factor, peak solar (also as % of kWp), peak import, inverter efficiency, best day, battery range, maximum inverter temperature, data coverage and how much came from meter counters.
 - **Electrical detail** (day, week, month): AC and grid voltage, frequency, power factor, reactive and apparent power, DC voltage, inverter temperature and efficiency, as averages with min–max bands.
@@ -264,7 +265,7 @@ How each total is calculated:
 - **What you get for exports:**
   - **Net metering**: every exported kWh is credited at the import rate in effect at that moment (TOU-aware, 1:1 retail). Optionally set a **net surplus rate** and a **netting period** (monthly or annual true-up): export beyond what you imported in that period is re-valued at the surplus rate.
     - **1:1 kWh netting per rate period** (checkbox): every kWh exported cancels one kWh imported *in the same TOU period only*. Peak export offsets Peak import, Off-peak offsets Off-peak, Base offsets Base, totalled over the netting period. Export beyond a period's own import can't offset any other period. It earns the net surplus rate, or nothing if none is set. With a flat rate this is plain kWh-for-kWh netting.
-    - **Monthly billing, bank excess kWh** (netting period): each calendar month is billed on its own, and export left over after that month's import goes into a kWh bank that offsets import in *later* months. With per-period netting there is one bank per TOU period (banked Peak kWh only pay for Peak). Banked kWh don't expire and earn nothing. The History cost card shows the bank balance.
+    - **Each bill, bank excess kWh** (netting period): each bill is settled on its own, and export left over after that bill's import goes into a kWh bank that offsets import in *later* bills. Bills are calendar months until you enter your bill dates. With per-period netting there is one bank per TOU period (banked Peak kWh only pay for Peak). Banked kWh don't expire and earn nothing. The History cost card shows the bank balance.
   - **Net billing**: exports earn a separate export rate, flat or with its own time-of-use periods (avoided-cost, NEM 3.0, feed-in tariffs).
   - **No credit**: exports earn nothing.
 
@@ -275,6 +276,19 @@ Costs are calculated from the stored energy, so changing the rates re-prices all
 - **Net bill** = import cost − export credit (+ surplus true-up) + fixed charges.
 
 Day and week views show values before the net-surplus true-up. Month and year views apply it per billing period.
+
+If some hours have no rate (no period covers them and the base rate is empty), Settings lists them, because they would be billed at $0.
+
+### Bill dates
+
+**Settings → Bill dates** makes bills and the kWh bank follow your utility's dates instead of calendar months:
+
+- Enter the start date of any bill and how many months a bill covers. The other bills are filled in: with 12 October and 2 months, bills start on 12 October, 12 December, 12 February and so on.
+- A bill's last day is the day before the next one starts, so a bill "from 12 October to 12 December" covers 12 October to 11 December and no day is counted twice.
+- If one bill starts a few days early or late, correct its date in the list. The bills after it keep their usual date.
+- If your bill shows kWh already banked, enter them for the bill that starts with that balance. It replaces the calculated bank from there on.
+
+Export is netted and banked once per bill, so day, week and month views show energy and import cost, and the net cost is in the **Bill**, **Year** and **Lifetime** views. A year that begins or ends in the middle of a bill has no net bill total.
 
 ---
 
@@ -369,7 +383,7 @@ A second, independent inverter can be shown on the **Garage** tab. Supported: Su
 - **Last 30 days:** a table of the same totals per day.
 - **All readings:** every register the inverter returns.
 
-It is **display only**. The garage is not added to the import, export, cost or bill check figures. If the garage hangs off the same utility meter, its grid use is already inside the SolarEdge grid meter's readings.
+It is **display only**. The garage is not added to the total used, import, export, cost or bill figures. The Overview has a separate graph, *Solar from both systems*, that stacks SolarEdge and garage solar per day. If the garage hangs off the same utility meter, its grid use is already inside the SolarEdge grid meter's readings.
 
 **No vendor cloud.** Out of the box the dongle reports to Siseli's servers: an HTTP check-in at `dtu.access.solar.siseli.com` (port 80), then unencrypted MQTT to a broker in Hong Kong. The dashboard plays both parts locally, and the dongle never needs the internet. The Sun house app then only works over Bluetooth.
 
@@ -500,7 +514,11 @@ The web page uses a small JSON API you can also use from scripts:
 | `GET /api/history?minutes=60&points=600` | Live chart data (≤ 24 h from memory, longer ranges from the 5-minute history). |
 | `GET /api/energy?start=YYYY-MM-DD&end=YYYY-MM-DD&group=day\|month\|year` | Energy (Wh), cost, savings and performance per day/month/year, plus the range total. |
 | `GET /api/series?day=YYYY-MM-DD` or `?start=&end=` (epoch s) `&points=` | 5-minute averages / min / max of every reading. |
-| `GET /api/export.csv?start=&end=&res=5m\|day\|month\|year` | CSV download. |
+| `GET /api/export.csv?start=&end=&res=5m\|day\|month\|year\|bill` | CSV download. |
+| `GET /api/bill?start=&end=` | One bill for these dates: kWh, bank and cost per time-of-use period. |
+| `GET /api/bills?start=&end=` | Every bill with a day in the range, whole, following the bill dates. |
+| `GET/POST /api/billing` | Read or change the bill dates and opening bank balance. |
+| `GET /api/production?days=30` | Solar per day: SolarEdge and garage side by side (never used in the bill). |
 | `GET /api/daily?days=30` | Per-day totals for the last N days (kept for scripts). |
 | `GET/POST /api/site` | Read or change system size and electricity rates. |
 | `GET /api/storage` | History database size and range. |
@@ -529,6 +547,7 @@ SolarEdge/
 │   ├── cli.py             # command line, wiring
 │   ├── poller.py          # background polling thread, live snapshot
 │   ├── energy.py          # power flow from raw readings, battery power estimate
+│   ├── cycles.py          # bill dates: which days belong to which bill
 │   ├── store.py           # SQLite history: raw samples, 5-minute rollups, metered energy, CSV import
 │   ├── analytics.py       # day/month/year totals, costs, savings, performance
 │   ├── tariff.py          # flat / time-of-use rates, net metering / net billing

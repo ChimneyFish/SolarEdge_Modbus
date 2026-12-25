@@ -2,7 +2,7 @@
   color-scheme: dark;
   --bg: #111214; --surface: #191919; --surface-2: #222326; --border: #2e3034;
   --text: #efefef; --text-2: #9c9c9c; --grid: #2c2d30;
-  --load: #338ced; --solar: #e76624; --grid-c: #00a888; --batt: #d28e05;
+  --load: #338ced; --garage: #9085e9; --solar: #e76624; --grid-c: #00a888; --batt: #d28e05;
   --good: #0aac23; --warn: #d28e05; --bad: #eb6263;
   --accent: #338ced;
 }
@@ -10,7 +10,7 @@
   color-scheme: light;
   --bg: #f4f5f7; --surface: #ffffff; --surface-2: #f2f3f5; --border: #e2e4e8;
   --text: #191919; --text-2: #666666; --grid: #ececec;
-  --load: #257de0; --solar: #f47230; --grid-c: #00b894; --batt: #f2a600;
+  --load: #257de0; --garage: #4a3aa7; --solar: #f47230; --grid-c: #00b894; --batt: #f2a600;
   --good: #008a17; --warn: #b87900; --bad: #d63031;
   --accent: #257de0;
 }
@@ -303,6 +303,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .today .chart-head { margin-bottom: 12px; }
 
 /* history */
+#h-body > .cols { margin-bottom: 16px; }
 .h-bar { position: sticky; top: var(--topbar-h, 52px); z-index: 6; display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
   padding: 10px 0; margin: -6px 0 12px; background: var(--bg); border-bottom: 1px solid var(--border); }
 .h-nav { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 260px; position: relative; }
@@ -326,6 +327,12 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: -1
 .tbl.tou { margin-top: 14px; font-size: 13px; }
 .tbl.bill td:not(:first-child), .tbl.bill th:not(:first-child) { text-align: right; }
 .tbl.bill tr.sum td { font-weight: 600; border-top: 2px solid var(--border, #ccc); }
+#h-cost-card.wide, #h-cost-card.wide + .card { grid-column: 1 / -1; }
+.tbl-scroll { overflow-x: auto; }
+.tbl.bill td { white-space: nowrap; }
+#today-tou .tbl { margin-top: 14px; font-size: 13px; }
+.warn-note { border-left: 3px solid var(--warn); background: var(--surface-2); border-radius: 6px; padding: 10px 12px; margin: 0 0 12px; font-size: 13px; }
+.bad.small { color: var(--bad); }
 .tbl.bill tr.fixed td { color: var(--text-2); }
 .heat { overflow-x: auto; padding-top: 4px; }
 .heat svg { display: block; }

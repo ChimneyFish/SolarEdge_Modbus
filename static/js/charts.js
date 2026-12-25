@@ -141,15 +141,18 @@ export function barChart(el, slots, series, opt = {}) {
   }
   const m = { l: 56, r: 14, t: 10, b: 24 }, iw = W - m.l - m.r, ih = H - m.t - m.b;
   let lo = 0, hi = 0;
-  for (const { row } of slots) if (row) for (const s of vis) { const v = val(s, row); if (v !== null) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }
+  for (const { row } of slots) if (row) {
+    if (opt.stacked) hi = Math.max(hi, vis.reduce((t, s) => t + Math.max(0, val(s, row) || 0), 0)); // stacks hold positive values only
+    else for (const s of vis) { const v = val(s, row); if (v !== null) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }
+  }
   if (hi === lo) hi = lo + 1;
   const ticks = niceTicks(lo, hi);
   const tlo = ticks[0], thi = ticks[ticks.length - 1];
   const Y = (v) => m.t + ih - ((v - tlo) / (thi - tlo)) * ih;
   const yfmt = opt.yfmt || ((v) => `${+v.toFixed(2)}`);
-  const slotW = iw / slots.length, gapW = vis.length > 1 ? 2 : 0;
+  const slotW = iw / slots.length, gapW = vis.length > 1 && !opt.stacked ? 2 : 0;
   const groupW = Math.max(slotW * 0.74, vis.length);
-  const barW = Math.max(1, (groupW - gapW * (vis.length - 1)) / vis.length);
+  const barW = Math.max(1, opt.stacked ? Math.min(groupW, 28) : (groupW - gapW * (vis.length - 1)) / vis.length);
   let s = `<svg viewBox="0 0 ${W} ${H}" role="img">`;
   for (const v of ticks) s += `<line class="${v === 0 ? "zero" : "gridline"}" x1="${m.l}" x2="${W - m.r}" y1="${Y(v)}" y2="${Y(v)}"/>
     <text class="axis" x="${m.l - 8}" y="${Y(v) + 4}" text-anchor="end">${yfmt(v)}</text>`;
@@ -159,6 +162,17 @@ export function barChart(el, slots, series, opt = {}) {
     if ((slots.length - 1 - i) % every === 0 || slots.length <= 14)
       s += `<text class="axis" x="${cx}" y="${H - 6}" text-anchor="middle">${esc(sl.label)}</text>`;
     if (!sl.row) return;
+    if (opt.stacked) {
+      const parts = vis.map((se) => [se, val(se, sl.row) || 0]).filter(([, v]) => v > 0);
+      let base = 0;
+      parts.forEach(([se, v], j) => {
+        const top = j === parts.length - 1, x = cx - barW / 2, y0 = Y(base) - (j ? 2 : 0), y1 = Math.min(y0 - 0.5, Y(base + v));
+        const r = top ? Math.min(4, barW / 2, y0 - y1) : 0;  // only the end of the stack is rounded; 2px between segments
+        base += v;
+        s += `<path class="bar${sl.partial ? " partial" : ""}" fill="${cssVar(se.color)}" d="M${x},${y0}V${y1 + r}Q${x},${y1} ${x + r},${y1}H${x + barW - r}Q${x + barW},${y1} ${x + barW},${y1 + r}V${y0}Z"/>`;
+      });
+      return;
+    }
     vis.forEach((se, j) => {
       const v = val(se, sl.row);
       if (v === null) return;

@@ -1,8 +1,9 @@
 // Settings tab: connection, meter roles & battery, site & electricity rates, inverter controls.
+import { loadBilling } from "./billing.js";
 import { $, $$, esc, fmtRate, fmtW, getJSON, isNum, postJSON, state, toast, writeToken } from "./util.js";
 
 export function loadSettingsTab() {
-  loadSettings(); loadConnection(); loadMeterRoles(); loadSite(); loadImportSummary();
+  loadSettings(); loadConnection(); loadMeterRoles(); loadSite(); loadBilling(); loadImportSummary();
 }
 
 // ================================================================== site & electricity rates
@@ -16,12 +17,22 @@ async function loadSite() {
   try { d = await getJSON("/api/site"); } catch (e) { return toast("Could not load rates: " + e.message, true); }
   if ($("#site-card").contains(document.activeElement)) return; // don't clobber an edit in progress
   site = { kwp: d.system_kwp, t: structuredClone(d.tariff), now: d.now, presets: d.presets || [] };
+  renderUnpriced(d.unpriced);
   renderPresets();
   renderSite();
   try {
     const s = await getJSON("/api/storage");
     $("#s-storage").textContent = `History database ${s.size_mb} MB · 5-minute history${s.first_day ? " since " + s.first_day : ""} (kept forever) · raw 3-second samples kept ${s.raw_days} days`;
   } catch { /* optional */ }
+}
+
+// hours no period covers while the base rate is empty: they'd be billed at $0
+function renderUnpriced(gaps) {
+  const day = (i) => new Date(2024, 0, 1 + i).toLocaleDateString([], { weekday: "long" }); // 1 Jan 2024 was a Monday
+  const mon = (m) => (m.length === 12 ? "all year" : m.map((x) => MONTH_NAMES[x - 1]).join(", "));
+  $("#s-unpriced").innerHTML = gaps?.length ? `<div class="warn-note"><b>Some hours have no rate, so they are billed at $0:</b><br>${
+    gaps.slice(0, 8).map((g) => `${day(g.day)} ${g.start}–${g.end} (${mon(g.months)})`).join("<br>")}${gaps.length > 8 ? `<br>and ${gaps.length - 8} more` : ""}
+    <br>Enter a base rate or add a period that covers them.</div>` : "";
 }
 
 function periodRows(list, which) {
@@ -144,6 +155,8 @@ function wireSite() {
     $("#s-save").disabled = true; $("#s-status").textContent = "saved";
     toast(j.configured ? "Rates saved: costs and savings are recalculated for all history" : "Saved");
     renderSite();
+    loadBilling(); // the period names may have changed
+    getJSON("/api/site").then((d) => renderUnpriced(d.unpriced)).catch(() => {});
   };
 }
 wireSite();
